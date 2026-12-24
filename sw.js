@@ -1,5 +1,5 @@
 // Saved copy first, so the app opens without signal. Raise VERSION with every change to the app.
-const VERSION = 'v26';
+const VERSION = 'v27';
 const FILES = ['./', 'style.css', 'app.js', 'view.js', 'suggest.js', 'notation.js', 'store.js', 'timer.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-full.png'];
 
 self.addEventListener('install', e => {

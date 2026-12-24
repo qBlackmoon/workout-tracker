@@ -23,12 +23,12 @@ main { display: grid; gap: var(--gap); max-width: 40rem; margin: auto; padding: 
 main > * { min-width: 0; }
 
 header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1rem; }
-header p, .intro { color: var(--muted); }
+header p { color: var(--muted); }
 h1, h2, h3, p, dl, dd, ul, figure { margin: 0; padding: 0; }
 h1 { font-size: 1.6rem; line-height: 1.25; text-wrap: balance; }
 h2 { font-size: 1.1rem; }
 h3 { font-size: 1.3rem; line-height: 1.3; }
-h3 a { color: inherit; text-decoration-color: var(--edge); text-underline-offset: .2em; }
+h1 a, h3 a { color: inherit; text-decoration-color: var(--edge); text-underline-offset: .2em; }
 .month { margin-top: .75rem; }
 small { font-size: .875rem; font-weight: 400; color: var(--muted); }
 ul { list-style: none; }
@@ -73,6 +73,12 @@ button:active, .button:active, .row:active, nav a:active { background: var(--pre
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 main:focus { outline: none; }
 .back { display: inline-flex; align-items: center; justify-self: start; min-height: 3rem; margin: -.5rem 0 -.5rem -.4rem; padding-right: 1rem; color: var(--accent); text-decoration: none; }
+
+button.back { padding-left: 0; border: 0; background: none; font-weight: 400; }
+
+/* What may come next, or what fits the typed text */
+#hits { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
+#hits:empty { display: none; }
 
 .chips { display: flex; flex-wrap: wrap; gap: .5rem; }
 .chips.scroll { flex-wrap: nowrap; margin-inline: -.75rem; padding: 3px .75rem; overflow-x: auto; scrollbar-width: none; }

@@ -9,59 +9,46 @@ const HOURS = 36e5, DAYS = 24 * HOURS;
 
 let data = store.load();
 let ui; // what is open on the screen right now; gone after a restart
-const freshUi = () => ({ entry: null, split: null, cardio: null, day: false, typed: '', search: '', edit: false, kind: null, again: false });
+const freshUi = () => ({ entry: null, split: null, cardio: null, day: false, typed: '', search: '', edit: false, part: null });
 let s;  // everything the screens need, worked out new for each drawing
 
 const localDate = (at = new Date()) => new Date(at - at.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
-const route = () => location.hash.slice(1).split('/').map(decodeURIComponent);
-const onToday = () => !(route()[0] in screens) || route()[0] === 'today';
-const copy = structuredClone;
+// The screen and what it shows. The one for an exercise being done only exists while there is one
+function route() {
+  const [name, id] = location.hash.slice(1).split('/').map(decodeURIComponent);
+  return [Object.hasOwn(screens, name) && (name !== 'doing' || data.draft) ? name : 'log', id];
+}
+const onLog = () => ['log', 'doing'].includes(route()[0]);
 
 // --- Working out what to show ---
 
+// The page the log writes to: the one going on, or one of today
+const current = () => data.workouts.find(w => w.open) ?? data.workouts.findLast(w => w.date === localDate());
+const isBare = w => !w.entries.length && !w.cardio?.length && !w.raw && !w.note && !dayText(w);
+const saved = () => data.workouts.filter(w => !isBare(w));
+
 function prepare() {
-  const [screen, id] = route(), hist = S.past(data), today = localDate(), day = S.dayNo(today);
-  const open = data.workouts.find(w => w.open) ?? null;
-  s = { data, ui, hist, today, day, open, ex: x => hist.byId.get(x), hits: [], next: { kind: 'upper', ranked: [] }, draft: null, width: Math.min(innerWidth, 640) - 50 };
-  if (screen === 'plan') {
-    const busy = open?.entries.length ? S.past({ ...data, workouts: data.workouts.map(w => w === open ? { ...w, open: undefined } : w) }) : hist;
-    s.days = S.forecast(busy, day, data.plans, id ? S.dayNo(id) : 0);
-    s.planDay = s.days.find(p => p.date === id);
-    if (s.planDay) {
-      const { before, kind, entries } = s.planDay, ids = entries.map(e => e.ex);
-      s.next = S.nextOnes(before, s.planDay, ids, S.dayNo(id));
-      s.rest = S.fillUp(before, ids, S.dayNo(id), kind);
-    }
-  } else if (screen === 'history') {
-    const w = data.workouts.find(x => x.id === id);
-    if (w) {
-      hist.away = w.away;
-      s.next = S.nextOnes(hist, { kind: S.kindOf(w.entries.map(e => e.ex), hist.byId) ?? 'upper', entries: [] }, w.entries.map(e => e.ex), S.dayNo(w.date));
-    }
-  } else if (screen === 'backup') {
-    s.canShare = !!shareable();
-  } else if (open) {
-    const at = S.dayNo(open.date), done = open.entries.map(e => e.ex);
-    hist.away = open.away;
-    s.plan = S.planFor(hist, data.plans, at, open.open.kind);
-    s.next = S.nextOnes(hist, s.plan, done, at);
-    s.draft = data.draft ?? (s.next.ranked.length ? filled(s.next.ranked[0].id) : null);
-  } else {
-    s.plan = S.planFor(hist, data.plans, day, ui.kind);
-    const since = data.backup ? data.workouts.length - data.backup.workouts : data.workouts.length;
-    s.backupDue = since >= 4 && Date.now() - (data.backup?.at ?? 0) > 14 * DAYS;
+  const [screen, id] = route(), today = localDate(), day = S.dayNo(today), log = onLog(), open = current();
+  const page = log ? open ?? { id: store.newId(), date: today, entries: [] } : data.workouts.find(w => w.id === id); // a new one is only kept once something is on it: place()
+  const hist = S.past(data, log ? open : undefined);
+  s = { data, ui, hist, today, day, open, log, page, ex: x => hist.byId.get(x), hits: [], width: Math.min(innerWidth, 640) - 50 };
+  if (page) {
+    hist.away = page.away;
+    s.ranked = S.nextOnes(hist, page.entries.map(e => e.ex), S.dayNo(page.date));
+    s.chance = S.chances(hist, s.ranked, day);
+    if (ui.typed) s.hits = hits();
   }
-  s.chance = S.chances(hist, s.next.ranked, day);
-  if (ui.typed) s.hits = hits();
+  if (screen === 'log') {
+    s.install = matchMedia('(display-mode: standalone)').matches ? null : navigator.brave && /Android/.test(navigator.userAgent) ? 'brave' : install && 'button';
+    s.backupDue = saved().length - (data.backup?.workouts ?? 0) >= 4 && Date.now() - (data.backup?.at ?? 0) > 14 * DAYS;
+  } else if (screen === 'history') s.saved = saved().reverse();
+  else if (screen === 'backup') s.canShare = !!shareable();
 }
 
-const planned = id => s.plan?.own ? s.plan.entries.find(e => e.ex === id) : undefined;
-
-// An exercise with the sets the user planned or will most likely do. Planned weights are for the own gym
+// An exercise with the sets the user will most likely do
 function filled(id) {
-  const plan = planned(id), guess = S.guessSets(s.ex(id), s.hist), sets = s.hist.away && guess?.last.away ? guess.sets : plan?.sets ?? guess?.sets;
-  const blank = () => s.ex(id).oneSided ? { kg: null, left: [8], right: [8] } : { kg: null, reps: [8] };
-  return { ex: id, sets: sets?.length ? copy(sets) : [blank(), blank()], ...(plan?.note && { note: plan.note }) };
+  const ex = s.ex(id), blank = () => ex.oneSided ? { kg: null, left: [8], right: [8] } : { kg: null, reps: [8] };
+  return { ex: id, sets: S.guessSets(ex, s.hist)?.sets ?? [blank(), blank()] };
 }
 
 // What the typed text may mean: full lines to save, lines to pick, or a new exercise
@@ -69,14 +56,8 @@ function hits() {
   const text = ui.typed;
   const list = S.readLines(text, data.exercises, s.hist, s.chance)
     .map(l => ({ ...l, log: true, line: `${l.ex.name} ${setsText(l.sets, l.ex)}${l.note ? ', ' + l.note : ''}` }));
-  const [name, numbers] = split(text);
-  for (const c of S.complete(text, data.exercises, s.hist, s.chance)) {
-    if (!numbers && planned(c.ex.id)) { // only the name typed: what is planned for today comes before the guess
-      const { sets, note } = filled(c.ex.id);
-      Object.assign(c, { sets, note, line: `${c.ex.name} ${setsText(sets, c.ex)}` });
-    }
-    if (!list.some(l => l.line === c.line)) list.push(c);
-  }
+  for (const c of S.complete(text, data.exercises, s.hist, s.chance)) if (!list.some(l => l.line === c.line)) list.push(c);
+  const [name] = split(text);
   const known = data.exercises.some(e => [e.name, ...e.aliases ?? []].some(a => plain(a) === plain(name)));
   if (name.length > 2 && !known) list.push({ name: name[0].toUpperCase() + name.slice(1) });
   return list;
@@ -84,13 +65,21 @@ function hits() {
 
 // --- Drawing ---
 
+let shown, switchedAt = -Infinity;
+
 function render() {
   prepare();
   const [screen, id] = route(), focused = main.contains(document.activeElement) && document.activeElement.id;
-  main.innerHTML = (screens[screen] ?? screens.today)(s, id);
+  if (shown && shown !== screen) {
+    switchedAt = performance.now();
+    scrollTo(0, 0);
+  }
+  shown = screen;
+  main.innerHTML = screens[screen](s, id);
   if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
+  const tab = { doing: 'log', backup: 'history' }[screen] ?? screen;
   for (const a of document.querySelectorAll('nav a')) {
-    if (a.hash.slice(1) === (screens[screen] ? screen === 'backup' ? 'history' : screen : 'today')) a.setAttribute('aria-current', 'page');
+    if (a.hash.slice(1) === tab) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
   drawRest();
@@ -99,15 +88,15 @@ function render() {
 // --- Rest timer ---
 
 let timer = { ...T.fresh(), ...store.loadRest() }, ticking, awake;
-const restFor = () => s.draft?.ex ?? timer.ex;
+const restFor = () => data.draft?.ex ?? s.open?.entries.at(-1)?.ex;
 
 function drawRest() {
-  if (!s.open && timer.from) { // the workout is over, so the rest is, too
+  if (!s.open && timer.from) { // nothing is going on (any more)
     timer.from = 0;
     store.saveRest(timer);
   }
   const { state, time } = T.show(timer, restFor(), Date.now());
-  restBar.hidden = !s.open || (state === 'ready' && !onToday());
+  restBar.hidden = !s.open || (state === 'ready' && !s.log);
   restBar.className = state;
   restBar.querySelector('b').textContent = time;
   document.getElementById('rest-go').textContent = state === 'on' ? 'Stop' : 'Start rest';
@@ -173,12 +162,12 @@ function hideToast() {
   toastBox.hidden = true;
   toastBox.textContent = '';
 }
-function toast(text, undo) {
+function toast(text, act, label = 'Undo', time = 6000) {
   hideToast();
-  toastBox.innerHTML = html`<p>${text}</p>${undo && html`<button type="button">Undo</button>`}`;
+  toastBox.innerHTML = html`<p>${text}</p>${act && html`<button type="button">${label}</button>`}`;
   toastBox.hidden = false;
-  if (undo) toastBox.querySelector('button').onclick = undo;
-  toastTimer = setTimeout(hideToast, 6000);
+  if (act) toastBox.querySelector('button').onclick = act;
+  toastTimer = setTimeout(hideToast, time);
 }
 
 // Asks with buttons. Resolves to the value of the button and the form, or to '' when closed.
@@ -190,26 +179,23 @@ function ask(title, body, buttons) {
   return new Promise(done => dialog.addEventListener('close', () => done({ value: dialog.returnValue, form: new FormData(dialog.firstChild) }), { once: true }));
 }
 
-// --- The workout, past workout or plan on the screen ---
+// --- The workout on the screen ---
 
-// write: a guessed plan becomes the user's own as soon as they change it
-function place(write) {
-  const [screen, id] = route();
-  if (screen === 'history') return data.workouts.find(w => w.id === id);
-  if (screen !== 'plan') return s.open;
-  const own = data.plans.find(p => p.date === id);
-  if (write && s.open?.date === id) s.open.open.kind = null; // the changed plan counts for the workout going on, too
-  if (own || !write) return own ?? s.planDay;
-  const plan = { id: store.newId(), date: id, entries: copy(s.planDay.entries) };
-  data.plans.push(plan);
-  return plan;
+// The one to change. A page of the log starts with the first thing the user puts on it
+function place() {
+  if (!data.workouts.includes(s.page)) {
+    data.workouts.push(s.page);
+    resort();
+    navigator.storage?.persist?.();
+  }
+  if (s.log) s.page.open ??= {}; // keep() puts in the time
+  return s.page;
 }
 
 const editorOf = el => el.closest('[data-target]');
 function entryAt(el) {
   const { target } = editorOf(el).dataset;
-  if (target !== 'draft') return place(true).entries[+target];
-  data.draft ??= s.draft;
+  if (target !== 'draft') return place().entries[+target];
   if (data.draft.touched !== true) data.draft.touched = 'note' in el.dataset ? 'note' : true;
   return data.draft;
 }
@@ -217,30 +203,35 @@ function entryAt(el) {
 const toEntry = ({ ex, sets, note }) => ({ ex, sets, ...(note && { note }) });
 const lineOf = e => `${s.ex(e.ex).name} ${setsText(e.sets, s.ex(e.ex))}`;
 
-let loggedAt = 0;
 function log(entry) {
-  const ex = s.ex(entry.ex), best = S.isBest(ex, entry.sets, s.hist, s.open);
-  loggedAt = performance.now();
+  const best = S.isBest(s.ex(entry.ex), entry.sets, s.hist, s.page), text = `${best ? 'New best' : 'Saved'}: ${lineOf(entry)}`, doing = route()[0] === 'doing';
+  switchedAt = performance.now();
   change(() => {
-    s.open.entries.push(toEntry(entry));
-    // a typed line leaves another exercise alone that is filled in, but not saved yet
-    if (entry === s.draft || !data.draft?.touched || data.draft.ex === entry.ex) data.draft = null;
+    place().entries.push(toEntry(entry));
+    if (data.draft?.ex === entry.ex) data.draft = null; // a typed line leaves another exercise alone that is not saved yet
     ui.typed = '';
-    ui.split = null;
-  }, `${best ? 'New best' : 'Saved'}: ${lineOf(entry)}`);
-  document.getElementById('next').scrollIntoView();
+  }, text);
+  if (doing) leave(); else document.getElementById('next').scrollIntoView();
 }
 
-// An exercise was picked from the buttons or while typing
+// Back to the log by one step in the browser's history, so the phone's back button does not lead to the exercise again
+function leave() {
+  switchedAt = performance.now();
+  if (globalThis.navigation?.canGoBack) globalThis.history.back(); else location.replace('#log');
+}
+
+// An exercise was picked from the list or while typing
 function pick(entry) {
-  const lost = onToday() && data.draft?.touched && `${lineOf(data.draft)} was not saved`;
+  const lost = s.log && data.draft?.touched && `${lineOf(data.draft)} was not saved`;
   ui.typed = '';
   ui.split = null;
+  if (s.log) location.hash = 'doing';
   change(() => {
-    if (onToday()) data.draft = entry;
-    else ui.entry = place(true).entries.push(toEntry(entry)) - 1;
+    const { entries } = place();
+    if (s.log) data.draft = entry;
+    else ui.entry = entries.push(toEntry(entry)) - 1;
   }, lost);
-  if (ui.entry !== null) document.getElementById('close')?.scrollIntoView({ block: 'nearest' });
+  if (!s.log) document.getElementById('close').scrollIntoView({ block: 'nearest' });
 }
 
 async function addExercise(name, typed) {
@@ -265,18 +256,9 @@ async function addExercise(name, typed) {
 function take(hit) {
   if (!hit) return;
   if (hit.name) return addExercise(hit.name, ui.typed);
-  const entry = hit.sets.length ? { ex: hit.ex.id, sets: copy(hit.sets), note: hit.note, touched: /\d/.test(ui.typed) } : filled(hit.ex.id);
-  if (hit.log && onToday()) return log(entry);
+  const entry = hit.sets.length ? { ex: hit.ex.id, sets: structuredClone(hit.sets), note: hit.note, touched: /\d/.test(ui.typed) } : filled(hit.ex.id);
+  if (hit.log && s.log) return log(entry);
   pick(entry);
-}
-
-const isEmpty = w => !w.entries.length && !w.cardio?.length;
-const isBare = w => isEmpty(w) && !w.raw && !w.note && !dayText(w);
-
-function closeWorkout(w, drop) {
-  delete w.open;
-  data.draft = null;
-  if (drop) data.workouts = data.workouts.filter(x => x !== w);
 }
 
 // --- Buttons ---
@@ -320,8 +302,7 @@ const actions = {
     if (tapped.box !== box) tapped = { box, which: along(entry, at) };
     setValue(entry, at, Math.max(0, Math.round(next * 100) / 100), tapped.which);
     keep();
-    if (s.planDay && !s.planDay.own) render(); // it just became the user's own plan
-    else showNumbers(editorOf(el), entry);
+    showNumbers(editorOf(el), entry);
   },
   'set-more': el => change(() => {
     const { sets } = entryAt(el), last = sets.at(-1), ex = s.ex(entryAt(el).ex);
@@ -340,43 +321,32 @@ const actions = {
   }),
   split(el) { ui.split = `${editorOf(el).dataset.target}-${entryAt(el).sets.length - 1}`; render(); },
 
-  start: () => change(() => {
-    const { own, kind } = s.plan;
-    data.workouts.push({ id: store.newId(), date: s.today, entries: [], open: { at: Date.now(), kind: own ? null : kind } });
-    resort();
-    ui = { ...freshUi(), day: true };
-    navigator.storage?.persist?.();
-  }),
-  switch() { ui.kind = s.plan.kind === 'legs' ? 'upper' : 'legs'; render(); },
-  again() { ui.again = true; render(); },
+  part(el) { ui.part = ui.part === el.dataset.part ? null : el.dataset.part; render(); },
   choose: el => pick(filled(el.dataset.ex)),
   hit: el => take(s.hits[+el.dataset.i]),
-  save() { if (performance.now() - loggedAt > 600) log(s.draft); }, // a double tap must not save the next guess too
-  async finish() {
-    const w = s.open, draft = data.draft?.touched ? data.draft : null;
-    if (draft) {
-      const { value } = await ask('Not saved yet', html`<p>${lineOf(draft)} is filled in, but not saved.</p>`, [['save', 'Save it and finish', 'primary'], ['drop', 'Finish without it'], ['', 'Back']]);
-      if (!value) return;
-      if (value === 'save') w.entries.push(toEntry(draft));
-    }
-    if (isEmpty(w)) {
-      const { value } = await ask('Nothing logged yet', html`<p>Throw this workout away?</p>`, [['', 'Keep going', 'primary'], ['yes', 'Throw it away', 'danger']]);
-      if (!value) return;
-    }
-    change(() => { closeWorkout(w, isEmpty(w)); ui = freshUi(); });
-    if (data.workouts.includes(w)) location.hash = `#history/${w.id}`;
+  save: () => log(data.draft),
+  discard() {
+    change(() => { data.draft = null; }, data.draft.touched && `${lineOf(data.draft)} was not saved`);
+    leave();
+  },
+  leave,
+  async install() {
+    install.prompt();
+    await install.userChoice;
+    install = null;
+    render();
   },
 
   open(el) { ui.entry = +el.dataset.i; ui.split = null; render(); document.getElementById('close').scrollIntoView({ block: 'nearest' }); },
   close() { ui.entry = null; ui.split = null; render(); },
   up: () => change(() => {
-    const { entries } = place(true), i = ui.entry;
+    const { entries } = place(), i = ui.entry;
     [entries[i - 1], entries[i]] = [entries[i], entries[i - 1]];
     ui.entry = i - 1;
   }),
   remove() {
     const text = `Removed ${lineOf(place().entries[ui.entry])}`;
-    change(() => { place(true).entries.splice(ui.entry, 1); ui.entry = null; }, text);
+    change(() => { place().entries.splice(ui.entry, 1); ui.entry = null; }, text);
   },
 
   day() {
@@ -407,12 +377,6 @@ const actions = {
     change(() => { w.cardio.splice(ui.cardio, 1); if (!w.cardio.length) delete w.cardio; ui.cardio = null; }, text);
   },
 
-  'plan-fill': () => change(() => place(true).entries.push(...s.rest)),
-  'plan-keep': () => change(() => place(true)),
-  'plan-reset': () => change(() => { data.plans = data.plans.filter(p => p !== place()); ui.entry = null; }, 'Your plan for this day is gone'),
-  'plan-rest': () => change(() => { place(true).entries = []; ui.entry = null; }, 'Marked as a rest day'),
-  'plan-switch': el => change(() => { place(true).entries = copy(S.planFor(s.hist, [], S.dayNo(route()[1]), el.dataset.kind).entries); }),
-
   'add-past': () => {
     const w = { id: store.newId(), date: s.today, entries: [] };
     change(() => { data.workouts.push(w); resort(); });
@@ -420,7 +384,7 @@ const actions = {
   },
   'delete-workout'() {
     const w = place();
-    change(() => { data.workouts = data.workouts.filter(x => x !== w); }, `Deleted the workout from ${dateText(w.date)}`);
+    change(() => { data.workouts = data.workouts.filter(x => x !== w); if (w.open) data.draft = null; }, `Deleted the workout from ${dateText(w.date)}`);
     location.hash = '#history';
   },
 
@@ -429,7 +393,7 @@ const actions = {
     const from = s.ex(route()[1]), to = s.ex(document.getElementById('same').value);
     if (!to) return;
     change(() => {
-      for (const x of [...data.workouts, ...data.plans]) for (const e of x.entries) if (e.ex === from.id) e.ex = to.id;
+      for (const w of data.workouts) for (const e of w.entries) if (e.ex === from.id) e.ex = to.id;
       if (data.draft?.ex === from.id) data.draft = null;
       if (from.setup) to.setup ??= from.setup;
       to.aliases = [...new Set([...to.aliases ?? [], ...from.aliases ?? [], from.name.toLowerCase()])];
@@ -448,7 +412,7 @@ const actions = {
   },
   download() {
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(new Blob([store.toFile(data)], { type: 'application/json' }));
+    link.href = URL.createObjectURL(new Blob([backupText()], { type: 'application/json' }));
     link.download = `workouts-${localDate()}.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 6e4);
@@ -469,36 +433,38 @@ function togglePre(w, name) {
   if (!w.pre.length) delete w.pre;
 }
 
-const backedUp = () => change(() => { data.backup = { at: Date.now(), workouts: data.workouts.length }; });
+const backupText = () => store.toFile({ ...data, workouts: saved() });
+const backedUp = () => change(() => { data.backup = { at: Date.now(), workouts: saved().length }; });
 
 // As .txt, because phones only share a few kinds of files
 function shareable() {
   if (!navigator.canShare) return null;
-  const file = new File([store.toFile(data)], `workouts-${localDate()}.txt`, { type: 'text/plain' });
+  const file = new File([backupText()], `workouts-${localDate()}.txt`, { type: 'text/plain' });
   return navigator.canShare({ files: [file] }) ? file : null;
 }
 
 async function loadFile(file) {
   let read;
   try { read = store.read(await file.text()); } catch (error) { return ask('This file does not work', html`<p>${error.message}</p>`, [['', 'OK', 'primary']]); }
-  const had = data.workouts.length;
   let next = read;
-  if (had || data.exercises.length || data.plans.length) {
-    const { value } = await ask('Load this file?', html`<p>The file has ${read.workouts.length} workouts. You have ${had} here.</p>`,
+  if (saved().length || data.exercises.length) {
+    const { value } = await ask('Load this file?', html`<p>The file has ${read.workouts.length} workouts. You have ${saved().length} here.</p>`,
       [['add', 'Add what is missing here', 'primary'], ['replace', 'Replace everything here', 'danger'], ['', 'Cancel']]);
     if (!value) return;
     if (value === 'add') next = store.merge(data, read);
   }
+  const more = next === read ? read.workouts.length : next.workouts.length - data.workouts.length;
   change(() => {
     data = next;
     if (next === read) data.backup = { at: Date.now(), workouts: next.workouts.length }; // now the file holds everything that is here
-  }, `${next === read ? read.workouts.length : next.workouts.length - had} workouts loaded`);
+  }, `${more} workouts loaded`);
   navigator.storage?.persist?.();
 }
 
 // --- Events ---
 
 main.addEventListener('click', e => {
+  if (performance.now() - switchedAt < 400) return e.preventDefault(); // a double tap must not hit what comes up in place of the first one
   const el = e.target.closest('[data-do]');
   if (el) actions[el.dataset.do](el);
 });
@@ -554,10 +520,14 @@ main.addEventListener('change', e => {
   if ('file' in d) {
     if (el.files[0]) loadFile(el.files[0]);
     el.value = '';
-  } else if ('planDay' in d) {
-    if (value >= s.today) location.hash = `#plan/${value}`;
   } else if ('date' in d) {
-    if (value) change(() => { const w = place(); w.date = value; delete w.dateGuessed; resort(); });
+    if (value) change(() => {
+      const w = place();
+      if (w.open) endPage(w);
+      w.date = value;
+      delete w.dateGuessed;
+      resort();
+    });
   } else if ('away' in d) {
     change(() => {
       const w = place();
@@ -583,7 +553,7 @@ main.addEventListener('change', e => {
 // A tapped number empties itself, so typing replaces it. Left empty, the old one comes back.
 const shownEntry = el => {
   const { target } = editorOf(el).dataset;
-  return target === 'draft' ? data.draft ?? s.draft : place().entries[+target];
+  return target === 'draft' ? data.draft : s.page.entries[+target];
 };
 main.addEventListener('focusin', ({ target: el }) => {
   if (!el.matches('.stepper input')) return;
@@ -620,23 +590,34 @@ addEventListener('hashchange', () => {
   was = location.hash;
   const left = data.workouts.filter(w => w.open || !isBare(w) || w.id === route()[1]);
   if (left.length < data.workouts.length) { data.workouts = left; keep(); } // "Add a past workout", then left empty
-  const { search, kind, again } = ui;
-  ui = { ...freshUi(), search: back ? search : '', kind, again };
+  ui = { ...freshUi(), search: back ? ui.search : '' };
   render();
   main.focus({ preventScroll: true });
   scrollTo(0, back ? scrolls[was] ?? 0 : 0);
 });
 
-// A workout that was never finished gets closed when nothing happened for 8 hours, so the next day starts fresh.
-// True when that happened.
-function closeOld() {
-  const w = data.workouts.find(x => x.open);
-  if (!w || Date.now() - w.open.at < 8 * HOURS) return false;
-  dialog.close();
+// The log stops writing to this page. An exercise with changed numbers that is not saved yet still belongs to it
+function endPage(w) {
   if (data.draft?.touched) w.entries.push(toEntry(data.draft));
-  const bare = isBare(w);
-  closeWorkout(w, bare);
-  if (keep() && !bare) toast(`The workout from ${dateText(w.date)} was still open. It is finished now.`);
+  data.draft = null;
+  delete w.open;
+}
+
+// Every day gets a page of its own. After midnight the last one goes on until nothing happened for 3 hours.
+// True when it was closed now.
+function closeOld() {
+  const w = data.workouts.find(x => x.open), { draft } = data;
+  if (!w || w.date === localDate() || Date.now() - w.open.at < 3 * HOURS) return false;
+  dialog.close();
+  endPage(w);
+  data.workouts = saved();
+  if (!keep() || !draft) return true;
+  if (draft.touched) toast(`${lineOf(draft)} was not saved yet. It is now in the workout from ${dateText(w.date)}.`);
+  else toast(`${lineOf(draft)} was open on ${dateText(w.date)}, but not saved.`, () => change(() => { // done just as guessed, or only looked at? Only the user knows
+    w.entries.push(toEntry(draft));
+    if (!data.workouts.includes(w)) data.workouts.push(w);
+    resort();
+  }), 'Save it', 6e4);
   return true;
 }
 
@@ -648,8 +629,13 @@ document.addEventListener('visibilitychange', () => {
 });
 addEventListener('storage', () => { hideToast(); data = store.load(); render(); }); // changed in another tab
 
+// Chrome offers to install the app. The log shows a button for it
+let install;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); install = e; render(); });
+addEventListener('appinstalled', () => { install = null; render(); });
+
 globalThis.history.scrollRestoration = 'manual';
 ui = freshUi();
-closeOld();
 render();
+if (closeOld()) render();
 navigator.serviceWorker?.register('sw.js');

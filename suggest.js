@@ -8,15 +8,12 @@ const UPPER = new Set(['chest', 'back', 'shoulders', 'biceps', 'triceps', 'forea
 // Picked by replaying past workouts and counting how often the guesses were right.
 export const TUNE = {
   kind: { tau: 300, uppers: 2, legs: 0.8, gap: 0.5, weekday: 0.7 },
-  day: { tau: 90, gap: 0.5, week: 0.3 },
-  next: { tau: 40, often: 0.82, last: -0.68, beforeLast: 0.56, pair: 0.39, part: 0.8, partDone: -1.01, late: -1.21, early: -1.79, planned: 1, inPlan: 0.4 },
+  next: { tau: 40, often: 0.82, last: -0.68, beforeLast: 0.56, pair: 0.39, part: 0.8, partDone: -1.01, late: -1.21, early: -1.79 },
 };
 
 export const dayNo = date => Math.round(Date.parse(date) / 864e5);
-export const dateOf = no => new Date(no * 864e5).toISOString().slice(0, 10);
 const weekday = no => (no + 4) % 7;
 const sum = list => list.reduce((a, b) => a + b, 0);
-const mean = list => sum(list) / list.length;
 const top = map => [...map].sort((a, b) => b[1] - a[1]);
 const add = (map, key, k) => map.set(key, (map.get(key) ?? 0) + k);
 
@@ -30,10 +27,10 @@ export function kindOf(ids, byId) {
   return legs || upper ? (legs >= upper ? 'legs' : 'upper') : null;
 }
 
-// Finished workouts with exercises, oldest first. app.js also sets away here while a workout at another gym is on the screen
-export function past(data) {
+// Workouts with exercises, oldest first, without the one going on (now). app.js also sets away here while a workout at another gym is on the screen
+export function past(data, now) {
   const byId = new Map(data.exercises.map(e => [e.id, e]));
-  const list = data.workouts.filter(w => !w.open && w.entries.length).map(w => {
+  const list = data.workouts.filter(w => w !== now && w.entries.length).map(w => {
     const ids = [...new Set(w.entries.map(e => e.ex))];
     return { date: w.date, day: dayNo(w.date), kind: kindOf(ids, byId) ?? 'upper', ids, entries: w.entries, away: w.away };
   });
@@ -51,9 +48,9 @@ function rhythm(list, end, day) {
   return { uppers: Math.min(uppers, 4), legs: Math.min(legs ?? 12, 12), gap: Math.min(day - list[end - 1].day, 4), weekday: weekday(day) };
 }
 
-export function guessKind({ list }, day) {
-  if (!list.length) return { kind: 'upper', p: 0.5 };
-  const t = TUNE.kind, now = rhythm(list, list.length, day);
+// How likely it gets a leg day
+export function legsLikely({ list }, day) {
+  const t = TUNE.kind, now = list.length && rhythm(list, list.length, day);
   let legs = 0.01, all = 0.02;
   for (let i = 1; i < list.length; i++) {
     const then = rhythm(list, i, list[i].day);
@@ -62,34 +59,13 @@ export function guessKind({ list }, day) {
     all += k;
     if (list[i].kind === 'legs') legs += k;
   }
-  const p = legs / all;
-  const lastLegs = list.findLast(w => w.kind === 'legs');
-  return { kind: p >= 0.5 ? 'legs' : 'upper', p: Math.max(p, 1 - p), sinceLegs: lastLegs ? day - lastLegs.day : null, uppers: list.length - 1 - list.lastIndexOf(lastLegs) };
-}
-
-// --- A whole workout ---
-
-// Repeats the user's own rotation: normally the workout before last of the same kind, as if switching between two.
-// Another distance (every time the same, every third, every fourth) only wins when it clearly fits better lately.
-// For the own gym only workouts done there count, so after days elsewhere it goes on with the ones from before.
-export function guessWorkout({ byId, list, away }, kind) {
-  const same = list.filter(w => w.kind === kind && (away || !w.away));
-  if (!same.length) return { ids: [], like: null };
-  const alike = (a, b) => 2 * a.filter(id => b.includes(id)).length / (a.length + b.length);
-  const fit = ago => {
-    const recent = same.slice(-12).map((w, i) => [same[same.length - Math.min(12, same.length) + i - ago], w]).filter(([then]) => then);
-    return recent.length ? mean(recent.map(([then, w]) => alike(then.ids, w.ids))) : 0;
-  };
-  let ago = Math.min(2, same.length);
-  for (const other of [1, 3, 4]) if (same.length > other + 3 && fit(other) > fit(ago) + 0.1) ago = other;
-  const like = same.at(-ago);
-  return { ids: like.ids.filter(id => !byId.get(id)?.retired && like.entries.some(e => e.ex === id && e.sets.length)), like, ago };
+  return legs / all;
 }
 
 // --- The next exercise ---
 
-// All exercises of this kind of day, the most likely next one first. plan: what is still planned for today.
-export function rankNext(hist, kind, done, day, plan = []) {
+// All exercises of this kind of day, the most likely next one first
+function rankNext(hist, kind, done, day) {
   const { byId, list, away } = hist, t = TUNE.next, part = id => byId.get(id)?.group;
   const same = list.filter(w => w.kind === kind).slice(-50), n = same.length;
   if (!n) return [];
@@ -125,8 +101,7 @@ export function rankNext(hist, kind, done, day, plan = []) {
       + t.pair * pair / Math.sqrt(done.length || 1)
       + t.part * Math.log(((after.get(part(id)) ?? 0) + 0.3) / (afterAll + 3))
       + (done.some(d => part(d) === part(id)) ? t.partDone : 0)
-      + t.late * Math.max(0, progress - place) + t.early * Math.max(0, place - progress)
-      + (id === plan[0] ? t.planned : plan.includes(id) ? t.inPlan : 0);
+      + t.late * Math.max(0, progress - place) + t.early * Math.max(0, place - progress);
     ranked.push({ id, z, often });
   }
   const weights = ranked.map(r => Math.exp(r.z)), total = sum(weights);
@@ -134,20 +109,17 @@ export function rankNext(hist, kind, done, day, plan = []) {
   return ranked.sort((a, b) => b.z - a.z);
 }
 
-// What is left of today's plan. Something else for the same body part takes the place of the planned exercise.
-export function planLeft(plan, done, byId) {
-  const left = plan.filter(id => !done.includes(id));
-  for (const d of done) {
-    if (plan.includes(d)) continue;
-    const i = left.findIndex(id => byId.get(id)?.group === byId.get(d)?.group);
-    if (i >= 0) left.splice(i, 1);
+// The exercises to offer next, best first. done: today's so far. Before the first one it can still become
+// a leg day or an upper body day, so both are mixed, the likelier one more
+export function nextOnes(hist, done, day) {
+  const kind = kindOf(done, hist.byId);
+  if (kind) return rankNext(hist, kind, done, day);
+  const legs = legsLikely(hist, day), mixed = new Map();
+  for (const [of, share] of [['legs', legs], ['upper', 1 - legs]]) for (const { id, p, often } of rankNext(hist, of, done, day)) {
+    const m = mixed.get(id) ?? { id, p: 0, often: 0 };
+    mixed.set(id, { id, p: m.p + share * p, often: m.often + share * often });
   }
-  return left;
-}
-
-export function timesInLast({ list }, kind, id, of = 10) {
-  const recent = list.filter(w => w.kind === kind).slice(-of);
-  return { times: recent.filter(w => w.ids.includes(id)).length, of: recent.length };
+  return [...mixed.values()].sort((a, b) => b.p - a.p);
 }
 
 // How likely each exercise is while typing: from what fits now, and a little from everything lately
@@ -272,76 +244,6 @@ export function isBest(ex, sets, hist, w) {
   if (elsewhere(ex, w)) return false;
   const before = counted(ex, hist).filter(e => e.date < w.date).map(e => power(e.sets, ex)).filter(p => p.length), now = power(sets, ex);
   return before.length > 0 && before.every(b => beats(now, b));
-}
-
-// --- The coming days ---
-
-// How likely the user trains on a day, from the same weekday and the same rest before it
-function trainChance(list, day, today) {
-  const t = TUNE.day, trained = new Set(list.map(w => w.day));
-  const state = d => {
-    let gap = 1, week = 0;
-    while (gap < 5 && !trained.has(d - gap)) gap++;
-    for (let i = 1; i <= 7; i++) week += trained.has(d - i);
-    return { gap, week };
-  };
-  const now = state(day);
-  let yes = 0.02, all = 0.1;
-  for (let d = list[0].day + 7; d < today; d++) {
-    if (weekday(d) !== weekday(day)) continue;
-    const then = state(d);
-    const k = Math.exp(-(day - d) / t.tau - Math.abs(then.gap - now.gap) * t.gap - Math.abs(then.week - now.week) * t.week);
-    all += k;
-    if (trained.has(d)) yes += k;
-  }
-  return yes / all;
-}
-
-// Workouts for the next days. A saved plan always counts; other days are guessed as if the days before went as planned.
-// Days with a workout are left out. also: a day to show in any case. before: the history up to that day.
-export function forecast(hist, from, plans, also = 0, days = 8) {
-  const list = [...hist.list], out = [], last = Math.max(from + days, also + 1, ...plans.map(p => dayNo(p.date) + 1));
-  for (let day = from; day < last; day++) {
-    if (list.some(w => w.day === day)) continue;
-    const own = plans.some(p => dayNo(p.date) === day);
-    if (!own && day !== also && (!list.length || day >= from + days || trainChance(list, day, from) < 0.5)) continue;
-    const before = { byId: hist.byId, list: [...list] }, plan = planFor(before, plans, day);
-    out.push({ ...plan, before });
-    if (plan.entries.length) list.push({ date: plan.date, day, kind: plan.kind, ids: plan.entries.map(e => e.ex), entries: plan.entries });
-  }
-  return out;
-}
-
-// The plan for one day: the user's own, or a guess. kind: what the user wants instead of the guess.
-export function planFor(hist, plans, day, kind) {
-  // once the user has trained on that day, the plan is used up
-  const own = !hist.list.some(w => w.day === day) && plans.find(p => dayNo(p.date) === day), guess = guessKind(hist, day);
-  if (own && !kind) return { ...own, own: true, kind: kindOf(own.entries.map(e => e.ex), hist.byId) ?? guess.kind };
-  const is = kind ?? guess.kind, { ids, like, ago } = guessWorkout(hist, is);
-  return { date: dateOf(day), kind: is, guess: is === guess.kind ? guess : null, like: like?.date, ago, entries: ids.map(ex => ({ ex, sets: guessSets(hist.byId.get(ex), hist).sets })) };
-}
-
-// The exercises to offer next in a workout, best first. What the user planned themselves comes first.
-export function nextOnes(hist, plan, done, day) {
-  const ids = plan.entries.map(e => e.ex);
-  const kind = kindOf(plan.own ? new Set([...ids, ...done]) : done, hist.byId) ?? plan.kind;
-  const left = planLeft(plan.own || kind === plan.kind ? ids : guessWorkout(hist, kind).ids, done, hist.byId);
-  const ranked = rankNext(hist, kind, done, day, left);
-  if (!plan.own) return { kind, ranked };
-  const planned = left.map(id => ranked.find(r => r.id === id) ?? { id, p: 0, often: 0 });
-  return { kind, ranked: [...planned, ...ranked.filter(r => !left.includes(r.id))] };
-}
-
-// Fills up a list of exercises the user started: the rest of a usual workout, with weights and reps
-export function fillUp(hist, done, day, kind) {
-  const size = Math.round(mean(hist.list.filter(w => w.kind === kind).slice(-8).map(w => w.ids.length).concat(done.length ? [] : [5])));
-  const plan = guessWorkout(hist, kind).ids, all = [...done];
-  while (all.length < size) {
-    const next = rankNext(hist, kind, all, day, planLeft(plan, all, hist.byId))[0];
-    if (!next) break;
-    all.push(next.id);
-  }
-  return all.slice(done.length).map(ex => ({ ex, sets: guessSets(hist.byId.get(ex), hist)?.sets ?? [] })).filter(e => e.sets.length);
 }
 
 // --- Sleep, energy drinks, scoops ---

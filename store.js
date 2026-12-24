@@ -16,9 +16,7 @@
 //   sets:    { kg, reps } or { kg, left, right }; kg is null without extra weight
 //            Reps are lists: [6] is a normal set, [6, 2, 1] a failure set with short rests in between.
 //   cardio:  { kind: 'bike' | 'treadmill' | 'other', min?, level?, incline?, speed?, kcal?, note?, raw? }
-//   open     { at, kind }: the workout going on right now, time of the last change and legs or upper
-// plans:     { id, date, entries }      a day the user changed or wrote; no entries: a rest day.
-//            Other days are worked out when shown.
+//   open     { at }: the page the log writes to, with the time of the last change
 // draft:     { ex, sets, note?, touched? } the exercise being filled in, so nothing is lost if the phone closes the app
 //   touched  true when the user changed something, 'note' when it was only the note
 // backup:    { at, workouts } when the last backup file was made and how many workouts it held
@@ -26,7 +24,7 @@
 const KEY = 'workout-tracker';
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-export const empty = () => ({ app: 'workout-tracker', version: 1, exercises: [], workouts: [], plans: [], draft: null, backup: null });
+export const empty = () => ({ app: 'workout-tracker', version: 1, exercises: [], workouts: [], draft: null, backup: null });
 
 export function load() {
   const text = localStorage.getItem(KEY);
@@ -62,7 +60,7 @@ export function read(text) {
     list(e.aliases ?? []);
     return e.id;
   }));
-  for (const w of [...list(file.workouts), ...list(file.plans ?? [])]) {
+  for (const w of list(file.workouts)) {
     const bad = why => new Error(`The file is damaged: ${w?.date ?? 'a workout'} ${why}.`);
     if (typeof w?.id !== 'string' || !DATE.test(w.date) || Number.isNaN(Date.parse(w.date))) throw bad('has no date');
     list(w.pre ?? []);
@@ -77,7 +75,7 @@ export function read(text) {
       }
     }
   }
-  return { ...empty(), exercises: file.exercises, workouts: file.workouts, plans: file.plans ?? [] };
+  return { ...empty(), exercises: file.exercises, workouts: file.workouts };
 }
 
 // Adds the workouts of a file to what is here. On the same workout or exercise, what is here stays.
@@ -87,9 +85,8 @@ export function merge(mine, file) {
     ...mine,
     exercises: add(mine.exercises, file.exercises),
     workouts: add(mine.workouts, file.workouts).sort((a, b) => a.date.localeCompare(b.date)),
-    plans: [...mine.plans, ...file.plans.filter(p => !mine.plans.some(q => q.date === p.date))], // one plan per day
   };
 }
 
-export const toFile = ({ app, version, exercises, workouts, plans }) =>
-  JSON.stringify({ app, version, exercises, workouts: workouts.map(({ open, ...w }) => w), plans });
+export const toFile = ({ app, version, exercises, workouts }) =>
+  JSON.stringify({ app, version, exercises, workouts: workouts.map(({ open, ...w }) => w) });

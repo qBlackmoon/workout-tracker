@@ -18,10 +18,11 @@ const LESS = icon('M5 12h14'), MORE = icon('M12 5v14M5 12h14'), BACK = icon('M15
 
 // --- Words ---
 
-export const KIND = { upper: 'Upper body', legs: 'Legs' };
-const KIND_DAYS = { upper: 'upper body days', legs: 'leg days' };
+const KIND = { upper: 'Upper body', legs: 'Legs' };
 const PARTS = { chest: 'Chest', back: 'Back', shoulders: 'Shoulders', biceps: 'Biceps', triceps: 'Triceps', forearms: 'Forearms', abs: 'Abs',
   lowerback: 'Lower back', quads: 'Quads', hamstrings: 'Hamstrings', calves: 'Calves', hips: 'Hips' };
+// The buttons to look for an exercise by part of the body
+const REGIONS = { Chest: ['chest'], Back: ['back', 'lowerback'], Shoulders: ['shoulders'], Arms: ['biceps', 'triceps', 'forearms'], Legs: ['quads', 'hamstrings', 'calves', 'hips'], Abs: ['abs'] };
 const LOADS = { total: 'Weight', plates: 'Plates only, without the machine\'s own weight', side: 'Weight per side', added: 'Extra weight on top of your body', assist: 'Help from the machine' };
 const KG = { total: 'Weight in kg', plates: 'Plates in kg', side: 'Per side in kg', added: 'Extra kg', assist: 'Help in kg' };
 export const CARDIO = { bike: 'Bike', treadmill: 'Treadmill', other: 'Other' };
@@ -63,7 +64,7 @@ const stepper = (id, label, value, by, field) => html`<span class="stepper" role
 
 export const kgText = (kg, ex) => kg !== null ? num(kg) : ex.load === 'added' ? '0' : '';
 
-// Weight and reps of one exercise. target: "draft", or the place in the list of the workout or plan on screen.
+// Weight and reps of one exercise. target: "draft", or the place in the list of the workout on screen.
 function editor(s, entry, target) {
   const ex = s.ex(entry.ex), { sets } = entry;
   const lines = sets.map((set, i) => {
@@ -98,23 +99,22 @@ const settings = ex => html`<label class="field inline">Settings <input type="te
 
 const stuckText = (p, ex) => `No new best for ${plural(p.since, 'workout')}. Best: ${setsText(p.record.sets, ex)} on ${dateText(p.record.date)}.`;
 
-// Why this exercise, what happened last time, and a goal
-function facts(s, ex, kind, plan) {
-  const g = S.guessSets(ex, s.hist), p = S.progress(ex, s.hist), t = S.timesInLast(s.hist, kind, ex.id);
+// What happened last time, and a goal
+function facts(s, ex) {
+  const g = S.guessSets(ex, s.hist), p = S.progress(ex, s.hist);
   if (!g) return html`<p class="why">${s.hist.list.some(w => w.ids.includes(ex.id)) ? 'No sets saved for it yet.' : 'Your first time with it.'}</p>`;
-  const planned = plan?.own && plan.entries.some(e => e.ex === ex.id), newest = s.hist.list.findLast(w => w.entries.some(e => e.ex === ex.id && e.sets.length)).date;
-  return html`<p class="why">${planned ? 'In your plan. ' : ''}${t.times ? `On ${t.times} of your last ${t.of} ${KIND_DAYS[kind]}.` : `Not on your last ${t.of} ${KIND_DAYS[kind]}.`}</p>
-    <dl>
+  const newest = s.hist.list.findLast(w => w.entries.some(e => e.ex === ex.id && e.sets.length)).date;
+  return html`<dl>
       <dt>Last time</dt><dd>${setsText(g.last.sets, ex)} <small>${dateText(g.last.date)}${g.last.away ? ', another gym' : newest > g.last.date && ', your gym'}</small></dd>
       <dt>Goal</dt><dd>${setsText(g.goal, ex)}${g.up && !p.stuck && html` <small>ready for more weight</small>`}</dd>
     </dl>
     ${p.stuck && !s.hist.away && html`<p class="note">${stuckText(p, ex)}</p>`}`;
 }
 
-// The exercises of a workout (w) or plan. A tap opens one to change it.
-function entryList(s, entries, w, empty) {
-  if (!entries.length) return empty && html`<p class="empty">${empty}</p>`;
-  return html`<ul class="list">${entries.map((e, i) => {
+// The exercises of a workout. A tap opens one to change it.
+function entryList(s, w) {
+  if (!w.entries.length) return html`<p class="empty">Nothing yet.</p>`;
+  return html`<ul class="list">${w.entries.map((e, i) => {
     const ex = s.ex(e.ex);
     if (s.ui.entry === i) return html`<li class="open">
       <h3><a href="#exercises/${ex.id}">${ex.name}</a></h3>
@@ -125,22 +125,36 @@ function entryList(s, entries, w, empty) {
         <button type="button" class="danger" data-do="remove" id="remove">Remove</button>
       </div></li>`;
     return html`<li><button type="button" class="row" id="entry-${i}" data-do="open" data-i="${i}">
-      <span>${ex.name}${w && S.isBest(ex, e.sets, s.hist, w) && html` <b class="tag good">New best</b>`}${e.note && html`<small>${e.note}</small>`}</span>
+      <span>${ex.name}${S.isBest(ex, e.sets, s.hist, w) && html` <b class="tag good">New best</b>`}${e.note && html`<small>${e.note}</small>`}</span>
       <span class="sets">${setsText(e.sets, ex)}</span></button></li>`;
   })}</ul>`;
 }
 
-const typeBox = (s, hint = 'Or type it') => html`<form>
-    <input id="type" type="text" enterkeyhint="done" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type an exercise or a whole line" placeholder="${hint}: Bench 60kg 8 7" value="${s.ui.typed}">
+// Without typed text: what may come next. With it: what it may mean
+const typeBox = s => html`<form>
+    <input id="type" type="text" enterkeyhint="done" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type an exercise or a whole line" placeholder="Type it: Bench 60kg 8 7" value="${s.ui.typed}">
   </form>
-  <ul id="hits" class="list">${hitList(s)}</ul>`;
+  <div id="hits">${hitList(s)}</div>`;
 
-export const hitList = s => html`${s.hits.map((h, i) => html`<li><button type="button" class="row ${h.log && 'strong'}" data-do="hit" data-i="${i}">
-  <span>${h.name ? html`New exercise: ${h.name}` : h.log ? html`${s.plan ? 'Save' : 'Add'} ${h.line}` : h.line}</span></button></li>`)}`;
+export const hitList = s => html`${s.ui.typed ? html`<ul class="list">${s.hits.map((h, i) => html`<li><button type="button" class="row ${h.log && 'strong'}" data-do="hit" data-i="${i}">
+  <span>${h.name ? html`New exercise: ${h.name}` : h.log ? html`${s.log ? 'Save' : 'Add'} ${h.line}` : h.line}</span></button></li>`)}</ul>` : s.log && s.data.exercises.length > 0 && offers(s)}`;
 
-const chips = s => s.next.ranked.length > 0 && html`<div class="chips scroll" role="group" aria-label="Likely next exercises">
-  ${s.next.ranked.slice(0, 6).map(r => html`<button type="button" class="chip" id="chip-${r.id}" data-do="choose" data-ex="${r.id}" aria-pressed="${yes(s.draft?.ex === r.id)}">${s.ex(r.id).name}</button>`)}
-</div>`;
+function lastDone(s, ex) {
+  const last = s.hist.list.findLast(w => w.ids.includes(ex.id)), days = last && S.dayNo(s.page.date) - last.day;
+  return !last ? 'Not done yet' : days < 1 ? 'Today' : days < 30 ? `${plural(days, 'day')} ago` : dateText(last.date);
+}
+
+// The likeliest exercises, or all for one part of the body, each with the sets the user will probably do
+function offers(s) {
+  const { exercises, draft } = s.data, region = REGIONS[s.ui.part];
+  const left = exercises.filter(ex => !ex.retired && ex.id !== draft?.ex && !s.page.entries.some(e => e.ex === ex.id));
+  const list = region ? left.filter(ex => region.includes(ex.group)).sort((a, b) => s.chance(b.id) - s.chance(a.id))
+    : s.ranked.map(r => s.ex(r.id)).filter(ex => left.includes(ex)).slice(0, 6);
+  const parts = Object.keys(REGIONS).filter(name => left.some(ex => REGIONS[name].includes(ex.group)));
+  return html`${parts.length > 0 && html`<div class="chips scroll" role="group" aria-label="Part of the body">${parts.map(name => html`<button type="button" class="chip" id="part-${name}" data-do="part" data-part="${name}" aria-pressed="${yes(s.ui.part === name)}">${name}</button>`)}</div>`}
+    <ul class="list">${list.map(ex => html`<li><button type="button" class="row" id="offer-${ex.id}" data-do="choose" data-ex="${ex.id}">
+      <span>${ex.name}<small>${lastDone(s, ex)}</small></span><span class="sets">${setsText(S.guessSets(ex, s.hist)?.sets ?? [], ex)}</span></button></li>`)}</ul>`;
+}
 
 // Sleep, energy drinks, scoops and the gym of a workout
 function dayPart(s, w) {
@@ -184,102 +198,53 @@ function cardioPart(s, w) {
 
 const loadFile = look => html`<label class="button ${look}">Load a file<input type="file" data-file></label>`;
 
-// --- Today ---
+// --- The log: the page of today ---
 
-function kindWhy({ guess, kind }) {
-  if (!guess || guess.sinceLegs === null || guess.sinceLegs === undefined) return '';
-  const legs = guess.sinceLegs ? `Legs were ${plural(guess.sinceLegs, 'day')} ago` : 'You already trained legs today';
-  return guess.uppers ? `${legs}, with ${plural(guess.uppers, 'upper body day')} since then.` : `${legs}${kind === 'upper' ? ', so upper body is next' : ''}.`;
+const INSTALL = {
+  button: () => html`<p>Then it has its own icon and opens without the browser around it.</p>
+    <button type="button" class="primary" data-do="install" id="install">Install</button>`,
+  // An address only Android understands: it opens this page in Chrome
+  brave: () => html`<p>Brave can only make a shortcut, Chrome can install it. What you have logged here stays in Brave: save a backup first, then load it there.</p>
+    <div class="actions"><a class="button" href="#backup">Backup</a><a class="button primary" href="intent://${location.host}${location.pathname}#Intent;scheme=https;package=com.android.chrome;end">Open in Chrome</a></div>`,
+};
+
+function log(s) {
+  const { data, page } = s, { draft } = data;
+  return html`<header><h1>${dateText(page.date)}</h1></header>
+    ${!page.entries.length && html`
+      ${s.install && html`<section class="card"><h2>Get this as an app</h2>${INSTALL[s.install]()}</section>`}
+      ${!data.exercises.length && html`<section class="card"><h2>Bring in your history</h2>
+        <p>Load the file made from your notes. From it, the app guesses what you log next, with weights and reps.</p>${loadFile('primary')}</section>`}
+      ${s.backupDue && html`<section class="card warn"><p>${data.backup ? `Your last backup is from ${dateText(new Date(data.backup.at).toISOString().slice(0, 10))}.` : 'You have no backup yet.'} Your workouts are only on this phone.</p><a class="button" href="#backup">Make a backup</a></section>`}`}
+    ${dayPart(s, page)}
+    ${draft && html`<a class="row card strong" id="go-on" href="#doing"><span>Go on: ${s.ex(draft.ex).name}<small>Not saved yet</small></span><span class="sets">${setsText(draft.sets, s.ex(draft.ex))}</span></a>`}
+    <section class="card" id="next"><h2>Next exercise</h2>${typeBox(s)}</section>
+    <section class="card"><h2>Done so far</h2>${entryList(s, page)}${cardioPart(s, page)}</section>`;
 }
-const likeWhy = p => p.like && (p.ago === 1 ? `The same as on ${dateText(p.like)}.` : `Like ${dateText(p.like)}, because you ${p.ago === 2 ? 'switch between two' : 'rotate your'} workouts.`);
 
-const planLines = (s, entries) => html`<ul class="lines">${entries.map(e => html`<li><span>${s.ex(e.ex).name}</span><span class="sets">${setsText(e.sets, s.ex(e.ex))}</span></li>`)}</ul>`;
-
-function today(s) {
-  if (s.open) return workout(s, s.open);
-  if (!s.data.workouts.length && !s.data.exercises.length) return html`<h1>Workout tracker</h1>
-    <section class="card"><h2>Bring in your history</h2>
-      <p>Load the file made from your notes. From it, the app guesses your next workout, the weights and the reps.</p>
-      <div class="actions">${loadFile('primary')}<button type="button" data-do="start">Start without it</button></div>
+// The exercise being done right now
+function doing(s) {
+  const { draft } = s.data, ex = s.ex(draft.ex);
+  return html`<button type="button" class="back" data-do="leave" id="leave">${BACK}Log</button>
+    <header><h1><a href="#exercises/${ex.id}">${ex.name}</a></h1></header>
+    <section class="card">
+      ${facts(s, ex)}
+      ${settings(ex)}
+      ${editor(s, draft, 'draft')}
+      <button type="button" class="primary save" data-do="save" id="save">Save</button>
+      <button type="button" class="danger" data-do="discard" id="discard">Don't save</button>
     </section>`;
-  const p = s.plan, done = s.data.workouts.filter(w => w.date === s.today), other = p.kind === 'legs' ? 'upper' : 'legs';
-  return html`<header><h1>Today</h1><p>${dateText(s.today)}</p></header>
-    ${s.backupDue && html`<section class="card warn"><p>${s.data.backup ? `Your last backup is from ${dateText(new Date(s.data.backup.at).toISOString().slice(0, 10))}.` : 'You have no backup yet.'} Your workouts are only on this phone.</p><a class="button" href="#backup">Make a backup</a></section>`}
-    ${done.map(w => html`<a class="row card" href="#history/${w.id}"><span><b>Done today: ${kindOf(s, w)}</b><small>${plural(w.entries.length, 'exercise')}</small></span>${GO}</a>`)}
-    ${done.length && !s.ui.again ? html`<button type="button" data-do="again">Another workout today</button>` : html`<section class="card">
-      <h2>${p.own && !p.entries.length ? 'Rest day' : KIND[p.kind]}${p.own && html` <b class="tag">Your plan</b>`}</h2>
-      ${!p.own && html`<p class="why">${kindWhy(p)} ${p.entries.length > 0 && likeWhy(p)}</p>`}
-      ${planLines(s, p.entries)}
-      <div class="actions"><button type="button" class="primary" data-do="start" id="start">Start workout</button>
-      <button type="button" data-do="switch" id="switch">${KIND[other]} instead</button></div>
-    </section>`}`;
-}
-
-function workout(s, w) {
-  const ex = s.draft && s.ex(s.draft.ex);
-  return html`<header><h1>${KIND[s.next.kind]}</h1><p>${dateText(w.date)}</p></header>
-    ${dayPart(s, w)}
-    <section class="card" id="next">
-      <h2>Next exercise</h2>
-      ${chips(s)}
-      ${typeBox(s)}
-      ${ex && html`<h3><a href="#exercises/${ex.id}">${ex.name}</a></h3>
-        ${facts(s, ex, s.next.kind, s.plan)}
-        ${settings(ex)}
-        ${editor(s, s.draft, 'draft')}
-        <button type="button" class="primary save" data-do="save" id="save">Save</button>`}
-    </section>
-    <section class="card"><h2>Done so far</h2>
-      ${entryList(s, w.entries, w, 'Nothing yet.')}
-      ${cardioPart(s, w)}
-    </section>
-    <button type="button" data-do="finish" id="finish">Finish workout</button>`;
-}
-
-// --- Plan ---
-
-const dayName = (s, date) => date === s.today ? `Today, ${dateText(date)}` : date === S.dateOf(s.day + 1) ? `Tomorrow, ${dateText(date)}` : dateText(date);
-
-function plan(s, date) {
-  if (date) return planDay(s, date);
-  return html`<header><h1>Plan</h1></header>
-    <p class="intro">Filled in from how you usually train. Tap a day to change it.</p>
-    ${s.days.map(p => html`<a class="card day" href="#plan/${p.date}"><h2>${dayName(s, p.date)} <b class="tag">${p.own ? 'Your plan' : 'Guess'}</b></h2>
-      <p>${p.own && !p.entries.length ? 'Rest day' : KIND[p.kind]}</p>${planLines(s, p.entries)}</a>`)}
-    ${!s.days.length && html`<p class="empty">Once you have logged a few workouts, the coming days show up here.</p>`}
-    <label class="field card">Plan another day <input type="date" data-plan-day min="${s.today}"></label>`;
-}
-
-function planDay(s, date) {
-  const p = s.planDay;
-  if (!p) return html`${back('plan', 'Plan')}<p class="empty">There is nothing left to plan for this day.</p>`;
-  const other = p.kind === 'legs' ? 'upper' : 'legs';
-  return html`${back('plan', 'Plan')}
-    <header><h1>${dateText(date)}</h1><p>${p.own ? 'Your plan' : 'Guess'}</p></header>
-    <section class="card"><h2>${p.own && !p.entries.length ? 'Rest day' : KIND[p.kind]}</h2>
-      ${!p.own && html`<p class="why">${likeWhy(p)}</p>`}
-      ${entryList(s, p.entries)}
-    </section>
-    <section class="card"><h2>Add an exercise</h2>${chips(s)}${typeBox(s)}</section>
-    <div class="actions">
-      ${s.rest.length > 0 && html`<button type="button" data-do="plan-fill" id="plan-fill">Fill in the rest</button>`}
-      ${p.own ? html`<button type="button" data-do="plan-reset" id="plan-reset">Back to the guess</button>` : html`
-        <button type="button" data-do="plan-keep" id="plan-keep">Keep as my plan</button>
-        <button type="button" data-do="plan-switch" data-kind="${other}" id="plan-switch">${KIND[other]} instead</button>`}
-      ${p.entries.length > 0 && html`<button type="button" data-do="plan-rest" id="plan-rest">Rest day</button>`}
-    </div>`;
 }
 
 // --- History ---
 
 function history(s, id) {
   if (id) return past(s, id);
-  const saved = s.data.workouts.filter(w => !w.open).reverse();
   let before = '';
-  return html`<header><h1>History</h1><p>${plural(saved.length, 'workout')}</p></header>
+  return html`<header><h1>History</h1><p>${plural(s.saved.length, 'workout')}</p></header>
     <div class="actions"><button type="button" data-do="add-past" id="add-past">Add a past workout</button><a class="button" href="#backup">Backup</a></div>
-    ${!saved.length && html`<p class="empty">Your workouts show up here.</p>`}
-    ${saved.map(w => {
+    ${!s.saved.length && html`<p class="empty">Your workouts show up here.</p>`}
+    ${s.saved.map(w => {
       const title = month.format(new Date(w.date)), head = title !== before && html`<h2 class="month">${title}</h2>`;
       before = title;
       return html`${head}<a class="row card" href="#history/${w.id}"><span><b>${dateText(w.date)}</b> ${kindOf(s, w)}${w.away && html` <b class="tag">Another gym</b>`}<small>${w.entries.map(e => s.ex(e.ex).name).join(', ') || (w.cardio ?? []).map(c => CARDIO[c.kind]).join(', ')}</small></span>${GO}</a>`;
@@ -296,8 +261,8 @@ function past(s, id) {
     <header><h1>${dateText(w.date)}</h1><p>${kindOf(s, w)}</p></header>
     ${added && date}
     ${dayPart(s, w)}
-    <section class="card"><h2>Exercises</h2>${entryList(s, w.entries, w, 'Nothing yet.')}</section>
-    <section class="card"><h2>Add something</h2>${typeBox(s, 'Type it')}${cardioPart(s, w)}</section>
+    <section class="card"><h2>Exercises</h2>${entryList(s, w)}</section>
+    <section class="card"><h2>Add something</h2>${typeBox(s)}${cardioPart(s, w)}</section>
     ${!added && date}
     ${w.dateGuessed && html`<p class="note">Your notes had no date here, so this one is a guess.</p>`}
     ${lines.length > 0 && html`<details class="card"><summary>As written in your notes</summary>${lines.map(l => html`<p>${l}</p>`)}</details>`}
@@ -402,4 +367,4 @@ export const exerciseForm = (name, guess) => html`<label class="field">Name <inp
   <label class="field">The kg mean <select name="load">${Object.entries(LOADS).map(([v, t]) => html`<option value="${v}" ${v === guess.load && 'selected'}>${t}</option>`)}</select></label>
   <label class="check"><input type="checkbox" name="oneSided" ${guess.oneSided && 'checked'}> One arm or leg at a time</label>`;
 
-export const screens = { today, plan, history, exercises, backup };
+export const screens = { log, doing, history, exercises, backup };
