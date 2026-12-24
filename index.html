@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <!-- The browser itself blocks sending anything anywhere -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#eef2f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b1017" media="(prefers-color-scheme: dark)">
+  <title>Workout tracker</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main id="main" tabindex="-1"></main>
+  <section id="rest" aria-label="Rest timer" hidden>
+    <span class="stepper" role="group" aria-label="Time">
+      <button type="button" data-by="-15" aria-label="15 seconds less"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+      <b role="timer"></b>
+      <button type="button" data-by="15" aria-label="15 seconds more"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+    </span>
+    <button type="button" id="rest-go"></button>
+  </section>
+  <nav aria-label="Screens">
+    <a href="#today"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8M6 7v10M18 7v10M3 10v4M21 10v4"/></svg>Today</a>
+    <a href="#plan"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14v14H5zM5 10h14M9 3v4M15 3v4"/></svg>Plan</a>
+    <a href="#history"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 3-6.2L4 8M4 4v4h4M12 8v4l3 2"/></svg>History</a>
+    <a href="#exercises"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg>Exercises</a>
+  </nav>
+  <div id="toast" role="status" hidden></div>
+  <dialog id="dialog"></dialog>
+</body>
+</html>
