@@ -12,23 +12,28 @@
 // workouts:  { id, date 'YYYY-MM-DD', dateGuessed?, away?, sleep?, mg?, gs?, pre?, drinks?, entries, cardio?, note?, raw?, open? }
 //   away true at another gym: the same kg mean something else there, so its weights are kept apart
 //   mg caffeine from energy drinks, gs scoops of Gamer Supps, pre [{ name, scoops }], drinks free text
-//   entries: { ex, sets, note?, raw? }      raw is the line as written in the old notes
+//   entries: { ex, sets, note?, raw? }              raw is the line as written in the old notes
 //   sets:    { kg, reps } or { kg, left, right }; kg is null without extra weight
 //            Reps are lists: [6] is a normal set, [6, 2, 1] a failure set with short rests in between.
 //   cardio:  { kind: 'bike' | 'treadmill' | 'other', min?, level?, incline?, speed?, kcal?, note?, raw? }
 //   open     { at }: the page the log writes to, with the time of the last change
-// draft:     { ex, sets, note?, touched? } the exercise being filled in, so nothing is lost if the phone closes the app
+// draft:     { ex, sets, note?, touched?, own?, rest?, at? } the exercise being filled in, so nothing is lost if the phone closes the app
 //   touched  true when the user changed something, 'note' when it was only the note
+//   own      the numbers the user set, as 'set-field' ('0-kg'). The others are guesses and may still change. Without own, all were typed
+//   rest     { n, at } how many rests the user started for it, and when the last one
+//   at       since when it is open. Not there after only a short look at it
+// aside:     [a draft with page: { id, date, away? }] begun, then the user picked another exercise or the day was over.
+//            Not in the workout before the user saves it
 // backup:    { at, workouts } when the last backup file was made and how many workouts it held
 
 const KEY = 'workout-tracker';
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-export const empty = () => ({ app: 'workout-tracker', version: 1, exercises: [], workouts: [], draft: null, backup: null });
+export const empty = () => ({ app: 'workout-tracker', version: 1, exercises: [], workouts: [], draft: null, aside: [], backup: null });
 
 export function load() {
   const text = localStorage.getItem(KEY);
-  return text ? JSON.parse(text) : empty();
+  return { ...empty(), ...JSON.parse(text) }; // what an older version did not have yet starts empty
 }
 
 // Throws when the phone's storage is full. The caller has to show that.

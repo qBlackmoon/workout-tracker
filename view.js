@@ -66,16 +66,17 @@ export const kgText = (kg, ex) => kg !== null ? num(kg) : ex.load === 'added' ? 
 
 // Weight and reps of one exercise. target: "draft", or the place in the list of the workout on screen.
 function editor(s, entry, target) {
-  const ex = s.ex(entry.ex), { sets } = entry;
+  const ex = s.ex(entry.ex), { sets, rest } = entry;
+  const apart = i => !i || sets[i].kg !== sets[i - 1].kg || s.ui.split === `${target}-${i}` || entry.own?.includes(`${i}-kg`); // has a weight of its own
+  const turn = i => rest && (i < rest.n ? 'done' : i === rest.n && 'next'); // told by the rests, only as a hint
   const lines = sets.map((set, i) => {
-    const weight = i === 0 || set.kg !== sets[i - 1].kg || s.ui.split === `${target}-${i}`;
     const sides = isSided(set) ? ['left', 'right'] : ['reps'], sided = sides.length > 1;
-    return html`${weight && html`<div class="line">
+    return html`${apart(i) && html`<div class="line">
         <span class="label">${KG[ex.load] ?? KG.total}${i > 0 && html`<small>from set ${i + 1}</small>`}</span>
         ${stepper(`${target}-kg-${i}`, `${KG[ex.load] ?? KG.total}, set ${i + 1}`, kgText(set.kg, ex), ex.step ?? 2.5, { f: 'kg', i })}
       </div>`}
       ${set[sides[0]].map((_, k) => html`<div class="line ${sided && 'sided'}">
-        <span class="label">${k ? 'after a short rest' : `Set ${i + 1}`}</span>
+        <span class="label">${k ? 'short rest' : html`Set ${i + 1}${turn(i) && html` <small class="${turn(i)}">${turn(i)}</small>`}`}</span>
         ${sides.map(f => set[f][k] !== undefined && html`<div class="side">
           ${sided && html`<abbr title="${f}">${f === 'left' ? 'L' : 'R'}</abbr>`}
           ${stepper(`${target}-${f}-${i}-${k}`, `Reps${sided ? ' ' + f : ''}, set ${i + 1}${k ? ', after a short rest' : ''}`, num(set[f][k]), 1, { f, i, k })}
@@ -87,15 +88,15 @@ function editor(s, entry, target) {
     ${lines}
     <div class="small">
       <button type="button" data-do="set-more" id="${target}-more">+ Set</button>
-      ${(last > 0 || rested) && html`<button type="button" data-do="set-less" id="${target}-less">− ${rested ? 'Short rest' : 'Set'}</button>`}
       ${last >= 0 && html`<button type="button" data-do="rest" id="${target}-rest">+ Short rest</button>`}
-      ${last > 0 && sets[last].kg === sets[last - 1].kg && s.ui.split !== `${target}-${last}` && html`<button type="button" data-do="split" id="${target}-split">Other weight</button>`}
+      ${(last > 0 || rested) && html`<button type="button" data-do="set-less" id="${target}-less">− ${rested ? 'Short rest' : 'Set'}</button>`}
+      ${last > 0 && !apart(last) && html`<button type="button" data-do="split" id="${target}-split">Other weight</button>`}
     </div>
     <label class="field inline">Note <input type="text" id="${target}-note" data-note autocomplete="off" value="${entry.note}"></label>
   </div>`;
 }
 
-const settings = ex => html`<label class="field inline">Settings <input type="text" id="setup" data-setup="${ex.id}" autocomplete="off" placeholder="Seat, cable height, grip" value="${ex.setup}"></label>`;
+const settings = ex => html`<label class="field">Settings <textarea id="setup" data-setup="${ex.id}" rows="1" autocomplete="off" placeholder="Seat, height, grip">${ex.setup}</textarea></label>`;
 
 const stuckText = (p, ex) => `No new best for ${plural(p.since, 'workout')}. Best: ${setsText(p.record.sets, ex)} on ${dateText(p.record.date)}.`;
 
@@ -105,7 +106,7 @@ function facts(s, ex) {
   if (!g) return html`<p class="why">${s.hist.list.some(w => w.ids.includes(ex.id)) ? 'No sets saved for it yet.' : 'Your first time with it.'}</p>`;
   const newest = s.hist.list.findLast(w => w.entries.some(e => e.ex === ex.id && e.sets.length)).date;
   return html`<dl>
-      <dt>Last time</dt><dd>${setsText(g.last.sets, ex)} <small>${dateText(g.last.date)}${g.last.away ? ', another gym' : newest > g.last.date && ', your gym'}</small></dd>
+      <dt>Last time</dt><dd>${setsText(g.last.sets, ex)} <small>${dateText(g.last.date)}${g.last.away ? ', another gym' : newest > g.last.date && ', your gym'}</small>${g.last.note && html`<small class="said">${g.last.note}</small>`}</dd>
       <dt>Goal</dt><dd>${setsText(g.goal, ex)}${g.up && !p.stuck && html` <small>ready for more weight</small>`}</dd>
     </dl>
     ${p.stuck && !s.hist.away && html`<p class="note">${stuckText(p, ex)}</p>`}`;
@@ -144,14 +145,21 @@ function lastDone(s, ex) {
   return !last ? 'Not done yet' : days < 1 ? 'Today' : days < 30 ? `${plural(days, 'day')} ago` : dateText(last.date);
 }
 
+// Days since these parts of the body had their turn, 0 for this page
+function daysSince(s, groups) {
+  const has = ids => ids.some(id => groups.includes(s.ex(id)?.group)), last = s.hist.list.findLast(w => has(w.ids));
+  return has(s.page.entries.map(e => e.ex)) ? 0 : last && Math.max(0, S.dayNo(s.page.date) - last.day);
+}
+
 // The likeliest exercises, or all for one part of the body, each with the sets the user will probably do
 function offers(s) {
-  const { exercises, draft } = s.data, region = REGIONS[s.ui.part];
-  const left = exercises.filter(ex => !ex.retired && ex.id !== draft?.ex && !s.page.entries.some(e => e.ex === ex.id));
+  const { exercises, draft } = s.data, region = REGIONS[s.ui.part], here = [draft, ...s.aside, ...s.page.entries].map(e => e?.ex);
+  const left = exercises.filter(ex => !ex.retired && !here.includes(ex.id));
   const list = region ? left.filter(ex => region.includes(ex.group)).sort((a, b) => s.chance(b.id) - s.chance(a.id))
     : s.ranked.map(r => s.ex(r.id)).filter(ex => left.includes(ex)).slice(0, 6);
   const parts = Object.keys(REGIONS).filter(name => left.some(ex => REGIONS[name].includes(ex.group)));
-  return html`${parts.length > 0 && html`<div class="chips scroll" role="group" aria-label="Part of the body">${parts.map(name => html`<button type="button" class="chip" id="part-${name}" data-do="part" data-part="${name}" aria-pressed="${yes(s.ui.part === name)}">${name}</button>`)}</div>`}
+  const ago = days => days !== undefined && html`<small>${days ? `${days} d` : 'today'}</small>`;
+  return html`${parts.length > 0 && html`<div class="parts" role="group" aria-label="Part of the body, days since the last time">${parts.map(name => html`<button type="button" class="chip" id="part-${name}" data-do="part" data-part="${name}" aria-pressed="${yes(s.ui.part === name)}">${name}${ago(daysSince(s, REGIONS[name]))}</button>`)}</div>`}
     <ul class="list">${list.map(ex => html`<li><button type="button" class="row" id="offer-${ex.id}" data-do="choose" data-ex="${ex.id}">
       <span>${ex.name}<small>${lastDone(s, ex)}</small></span><span class="sets">${setsText(S.guessSets(ex, s.hist)?.sets ?? [], ex)}</span></button></li>`)}</ul>`;
 }
@@ -159,28 +167,26 @@ function offers(s) {
 // Sleep, energy drinks, scoops and the gym of a workout
 function dayPart(s, w) {
   if (!s.ui.day) return html`<button type="button" class="row card" data-do="day" id="day"><span>${[w.away && 'Another gym', dayText(w)].filter(Boolean).join(' · ') || 'Add sleep, energy drinks, pre-workout'}</span>${GO}</button>`;
-  const at = S.dayNo(w.date);
-  const field = (key, label, unit) => {
-    const values = S.usual(s.data.workouts, x => x[key], at).sort((a, b) => a - b);
-    return html`<fieldset><legend>${label}</legend><div class="chips">
+  const usual = value => S.usual(s.data.workouts, value, S.dayNo(w.date));
+  const field = (key, label, values) => html`<fieldset><legend>${label}</legend><div class="chips even">
       ${values.map(v => html`<button type="button" class="chip" id="${key}-${v}" data-do="day-set" data-key="${key}" data-value="${v}" aria-pressed="${yes(w[key] === v)}">${num(v)}</button>`)}
-      <input class="tiny" type="text" inputmode="decimal" autocomplete="off" id="day-${key}" data-day="${key}" placeholder="${unit}" aria-label="${label}, other number" value="${w[key] === undefined || values.includes(w[key]) ? '' : num(w[key])}">
+      <input type="text" inputmode="decimal" autocomplete="off" id="day-${key}" data-day="${key}" placeholder="…" aria-label="${label}, other number" value="${w[key] === undefined || values.includes(w[key]) ? '' : num(w[key])}">
     </div></fieldset>`;
-  };
-  const taken = w.pre ?? [], names = [...new Set([...S.usual(s.data.workouts, x => x.pre?.map(p => p.name), at), ...taken.map(p => p.name)])];
+  const taken = w.pre ?? [], names = [...new Set([...usual(x => x.pre?.map(p => p.name)), ...taken.map(p => p.name)])];
   return html`<section class="card">
-    ${field('sleep', 'Sleep, hours', 'hours')}
-    ${field('mg', 'Energy drinks, mg caffeine', 'mg')}
-    ${field('gs', 'Gamer Supps, scoops', 'scoops')}
+    ${field('sleep', 'Sleep, hours', [5, 6, 7, 8, 9, 10, 11])}
+    ${field('mg', 'Energy drinks, mg caffeine', usual(x => x.mg).sort((a, b) => a - b))}
     <fieldset><legend>Pre-workout</legend><div class="chips">
       ${names.map(n => html`<button type="button" class="chip" data-do="pre" data-name="${n}" id="pre-${n}" aria-pressed="${yes(taken.some(p => p.name === n))}">${n}</button>`)}
-      <input class="tiny wide" type="text" autocomplete="off" id="pre-new" data-pre-new placeholder="another one" aria-label="Another pre-workout">
+      <button type="button" class="chip" data-do="gs" id="gs" aria-pressed="${yes(w.gs !== undefined)}">Gamer Supps</button>
+      <input class="tiny" type="text" autocomplete="off" id="pre-new" data-pre-new placeholder="…" aria-label="Another pre-workout">
     </div>
-    ${taken.map((p, i) => html`<label class="field inline">Scoops of ${p.name} <input type="text" inputmode="decimal" autocomplete="off" id="scoops-${i}" data-scoops="${i}" value="${p.scoops === null ? '' : num(p.scoops)}"></label>`)}</fieldset>
-    <label class="check"><input type="checkbox" id="away" data-away ${w.away && 'checked'}> At another gym: keep the weights apart</label>
+    ${taken.map((p, i) => html`<label class="field inline">Scoops of ${p.name} <input type="text" inputmode="decimal" autocomplete="off" id="scoops-${i}" data-scoops="${i}" value="${p.scoops === null ? '' : num(p.scoops)}"></label>`)}
+    ${w.gs !== undefined && html`<label class="field inline">Scoops of Gamer Supps <input type="text" inputmode="decimal" autocomplete="off" id="day-gs" data-day="gs" value="${num(w.gs)}"></label>`}</fieldset>
+    ${s.ui.day !== 'short' && html`<label class="check"><input type="checkbox" id="away" data-away ${w.away && 'checked'}> At another gym: keep the weights apart</label>
     <label class="field inline">Note <input type="text" autocomplete="off" id="day-note" data-field="note" value="${w.note}"></label>
-    ${w.drinks !== undefined && html`<label class="field inline">Drinks <input type="text" autocomplete="off" id="day-drinks" data-field="drinks" value="${w.drinks}"></label>`}
-    <button type="button" class="primary" data-do="day" id="day">Done</button>
+    ${w.drinks !== undefined && html`<label class="field inline">Drinks <input type="text" autocomplete="off" id="day-drinks" data-field="drinks" value="${w.drinks}"></label>`}`}
+    <div class="actions"><button type="button" class="primary" data-do="day" id="day">Done</button>${s.ui.day === 'short' && html`<button type="button" data-do="day-more" id="day-more">Another gym, note</button>`}</div>
   </section>`;
 }
 
@@ -208,16 +214,25 @@ const INSTALL = {
     <div class="actions"><a class="button" href="#backup">Backup</a><a class="button primary" href="intent://${location.host}${location.pathname}#Intent;scheme=https;package=com.android.chrome;end">Open in Chrome</a></div>`,
 };
 
+// An exercise that was begun and can be gone on with. i: its place among those put aside. Which set is next is told by the rests
+const goOn = (s, e, i) => html`<button type="button" class="row card strong" id="go-${i ?? 'on'}" data-do="go-on" data-i="${i}">
+  <span>Go on: ${s.ex(e.ex).name}<small>${e.rest?.n < e.sets.length ? `Set ${e.rest.n + 1} is next` : 'Not saved yet'}</small></span><span class="sets">${setsText(e.sets, s.ex(e.ex))}</span></button>`;
+
 function log(s) {
-  const { data, page } = s, { draft } = data;
+  const { data, page, aside } = s, dayOf = e => (data.workouts.find(w => w.id === e.page.id) ?? e.page).date;
   return html`<header><h1>${dateText(page.date)}</h1></header>
+    ${s.news && html`<button type="button" class="row card strong" data-do="reload" id="news"><span>New version ready<small>Tap to use it. Everything you logged stays.</small></span>${GO}</button>`}
+    ${data.aside.map((e, i) => !aside.includes(e) && html`<section class="card warn"><p>Not saved on ${dateText(dayOf(e))}: <b>${s.ex(e.ex).name} ${setsText(e.sets, s.ex(e.ex))}</b></p>
+      <div class="actions"><button type="button" data-do="late" data-i="${i}" data-done id="late-${i}">Save it</button><button type="button" class="danger" data-do="late" data-i="${i}" id="late-no-${i}">Don't save</button></div></section>`)}
+    ${s.askRest && html`<section class="card"><p>Show a message when a rest is over and you are in another app?</p>
+      <div class="actions"><button type="button" data-do="tell" data-yes id="tell-yes">Yes</button><button type="button" data-do="tell" id="tell-no">No</button></div></section>`}
     ${!page.entries.length && html`
       ${s.install && html`<section class="card"><h2>Get this as an app</h2>${INSTALL[s.install]()}</section>`}
       ${!data.exercises.length && html`<section class="card"><h2>Bring in your history</h2>
         <p>Load the file made from your notes. From it, the app guesses what you log next, with weights and reps.</p>${loadFile('primary')}</section>`}
       ${s.backupDue && html`<section class="card warn"><p>${data.backup ? `Your last backup is from ${dateText(new Date(data.backup.at).toISOString().slice(0, 10))}.` : 'You have no backup yet.'} Your workouts are only on this phone.</p><a class="button" href="#backup">Make a backup</a></section>`}`}
     ${dayPart(s, page)}
-    ${draft && html`<a class="row card strong" id="go-on" href="#doing"><span>Go on: ${s.ex(draft.ex).name}<small>Not saved yet</small></span><span class="sets">${setsText(draft.sets, s.ex(draft.ex))}</span></a>`}
+    ${data.draft && goOn(s, data.draft)}${data.aside.map((e, i) => aside.includes(e) && goOn(s, e, i))}
     <section class="card" id="next"><h2>Next exercise</h2>${typeBox(s)}</section>
     <section class="card"><h2>Done so far</h2>${entryList(s, page)}${cardioPart(s, page)}</section>`;
 }
@@ -229,8 +244,9 @@ function doing(s) {
     <header><h1><a href="#exercises/${ex.id}">${ex.name}</a></h1></header>
     <section class="card">
       ${facts(s, ex)}
-      ${settings(ex)}
+      ${ex.setup && settings(ex)}
       ${editor(s, draft, 'draft')}
+      ${!ex.setup && settings(ex)}
       <button type="button" class="primary save" data-do="save" id="save">Save</button>
       <button type="button" class="danger" data-do="discard" id="discard">Don't save</button>
     </section>`;
@@ -354,6 +370,7 @@ function backup(s) {
     <section class="card"><h2>Save a copy</h2>
       <p>Your workouts are only on this phone, and clearing the browser's data deletes them. Keep a copy somewhere else, like your Google Drive.</p>
       <p>${b ? `Last copy: ${dateText(new Date(b.at).toISOString().slice(0, 10))}, ${plural(b.workouts, 'workout')}.` : 'No copy saved yet.'}</p>
+      ${s.unsaved.length > 0 && html`<p class="note">Not in the copy, because it is not saved yet: ${s.unsaved.map(e => s.ex(e.ex).name).join(', ')}.</p>`}
       <div class="actions">${s.canShare && html`<button type="button" class="primary" data-do="share" id="share">Send a copy</button>`}
         <button type="button" class="${!s.canShare && 'primary'}" data-do="download" id="download">Save as a file</button></div>
     </section>

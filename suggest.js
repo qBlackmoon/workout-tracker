@@ -9,6 +9,7 @@ const UPPER = new Set(['chest', 'back', 'shoulders', 'biceps', 'triceps', 'forea
 export const TUNE = {
   kind: { tau: 300, uppers: 2, legs: 0.8, gap: 0.5, weekday: 0.7 },
   next: { tau: 40, often: 0.82, last: -0.68, beforeLast: 0.56, pair: 0.39, part: 0.8, partDone: -1.01, late: -1.21, early: -1.79 },
+  reps: { entries: 8, older: 0.9, fade: 90, step: 0.5, weight: 0.4, form: 0.5 }, // what they mean: guessReps
 };
 
 export const dayNo = date => Math.round(Date.parse(date) / 864e5);
@@ -133,11 +134,12 @@ export function chances(hist, ranked, day) {
 // --- Weight and reps ---
 
 const first = set => set.reps ? set.reps[0] : (set.left[0] + set.right[0]) / 2;
+const of = (set, side) => (set[side] ?? set.reps)?.[0] ?? first(set);
 
 // At another gym the same kg mean something else. Pull-ups are the same everywhere
 const elsewhere = (ex, w) => !!w.away && ex.load !== 'added';
 const entriesEver = (ex, { list }) => list.flatMap(w => w.entries.filter(e => e.ex === ex.id && e.sets.length)
-  .map(e => ({ day: w.day, date: w.date, away: elsewhere(ex, w), sets: e.sets })));
+  .map(e => ({ day: w.day, date: w.date, away: elsewhere(ex, w), sets: e.sets, note: e.note })));
 
 // Earlier entries of one exercise to guess from, oldest first: from the own gym, or from other gyms while at one.
 // After a change in form (since) only the newer ones. Where there are none, the others have to do.
@@ -145,6 +147,57 @@ export function entriesOf(ex, hist, everything = false) {
   const ever = entriesEver(ex, hist), here = ever.filter(e => e.away === !!hist.away), all = here.length ? here : ever;
   const fresh = ex.since && !everything ? all.filter(e => e.date >= ex.since) : all;
   return fresh.length ? fresh : all;
+}
+
+// How many reps of one weight are r reps of another. By strength() alone it would be more: but more weight is
+// taken on good days, so only a part of that (TUNE.reps.weight) shows
+function repsWith(kg, r, before, ex) {
+  const from = load(before ?? 0, ex), to = load(kg ?? 0, ex);
+  if (kg === before || !(from > 0 && to > 0)) return r;
+  const all = 30 * (from / to * (1 + r / 30) - 1);
+  return Math.min(2 * r, Math.max(r / 2, r + TUNE.reps.weight * (all - r)));
+}
+
+// The number that needs the fewest taps on average. wishes: [reps, how likely]. More than 3 off is typed, which is 3 taps
+function fewestTaps(wishes) {
+  const taps = n => sum(wishes.map(([r, k]) => k * Math.min(Math.abs(r - n), 3)));
+  const near = wishes.flatMap(([r]) => [Math.floor(r), Math.ceil(r)]).map(n => Math.max(1, n)).sort((a, b) => a - b); // the best one is next to a wish
+  return near.reduce((a, b) => (taps(b) < taps(a) - 1e-9 ? b : a));
+}
+
+// Fills in the reps where open(set number, side) says so, one after the other. Each of the last entries says what it would be
+// today: its own reps, turned into today's weight. It counts less the older it is (older, for each entry since; after fade days a third)
+// and the further its weight is away (step, for each step). From the second set on, half (form) of what today was better or worse
+// before is added, and one rep less than the set before counts like one more entry
+function guessReps(ex, seen, sets, open) {
+  const t = TUNE.reps, lately = seen.slice(-t.entries);
+  sets.forEach((s, i) => {
+    const before = sets[i - 1];
+    for (const side of s.reps ? ['reps'] : ['left', 'right']) {
+      if (!open(i, side)) continue;
+      const right = side === 'right', wishes = [];
+      lately.forEach((e, j) => {
+        const then = e.sets[i], b = e.sets[i - 1];
+        if (!then) return;
+        const far = Math.min(6, Math.abs((then.kg ?? 0) - (s.kg ?? 0)) / (ex.step ?? 2.5));
+        let r = right ? s.left[0] + of(then, 'right') - of(then, 'left') : repsWith(s.kg, of(then, side), then.kg, ex);
+        if (before && !right) r += t.form * (of(before, side) - repsWith(before.kg, of(b, side), b.kg, ex));
+        wishes.push([r, t.older ** (lately.length - 1 - j) * Math.exp((e.day - lately.at(-1).day) / t.fade) * t.step ** far]);
+      });
+      if (right) wishes.push([s.left[0] + (before ? of(before, 'right') - of(before, 'left') : 0), 1]);
+      else if (before) wishes.push([repsWith(s.kg, of(before, side), before.kg, ex) - 1, 1]);
+      if (wishes.length) s[side] = [fewestTaps(wishes), ...s[side].slice(1)];
+    }
+  });
+  return sets;
+}
+
+// After the user put a number right: the same sets with new guesses for the reps after it.
+// at: { i: set number, f: 'kg' | 'reps' | 'left' | 'right', own: Set of 'i-f' the user has already put right, these stay }
+export function follow(ex, hist, sets, at) {
+  const place = { kg: 0, reps: 1, left: 1, right: 2 };
+  return guessReps(ex, entriesOf(ex, hist), sets.map(s => ({ ...s })),
+    (i, f) => (i > at.i || (i === at.i && place[f] > place[at.f])) && !at.own.has(`${i}-${f}`));
 }
 
 // sets: what the user will most likely do. goal: a small step up. Null when the exercise is new.
@@ -158,30 +211,12 @@ export function guessSets(ex, hist) {
     add(counts, e.sets.length, 1.3 ** (i - five.length));
   });
   const kg = top(often)[0][0], count = top(counts)[0][0];
-  const three = seen.filter(e => e.sets[0].kg === kg).slice(-3);
-  const usual = (i, side) => {
-    let reps = 0, all = 0;
-    for (const e of three) {
-      const s = e.sets[i], k = Math.exp((e.day - three.at(-1).day) / 30);
-      if (s && s.kg === kg) { all += k; reps += k * (side && s[side] ? s[side][0] : first(s)); }
-    }
-    return all ? reps / all : null;
-  };
   const sided = !!ex.oneSided;
-  const left = [], right = [];
-  for (let i = 0; i < count; i++) {
-    const l = usual(i, 'left'), r = usual(i, 'right'), uneven = l !== null && Math.abs(l - r) >= 1;
-    left.push(l === null ? Math.max(1, left[i - 1] - 1) : Math.max(1, Math.round(uneven ? l : (l + r) / 2)));
-    right.push(l === null ? Math.max(1, right[i - 1] - 1) : Math.max(1, Math.round(uneven ? r : (l + r) / 2)));
-  }
-  const make = (weight, change) => left.map((r, i) => sided
-    ? { kg: weight, left: [change(r, i)], right: [change(right[i], i)] }
-    : { kg: weight, reps: [change(r, i)] });
-  const sets = make(kg, r => r);
+  const sets = guessReps(ex, seen, Array.from({ length: count }, () => sided ? { kg, left: [1], right: [1] } : { kg, reps: [1] }), () => true);
 
   // The goal builds on the last time with the usual weight, or on the last time if that was heavier
   const above = last.sets.some(s => load(s.kg ?? 0, ex) > load(kg ?? 0, ex));
-  const before = above ? last.sets : three.at(-1).sets, from = before[0].kg;
+  const before = above ? last.sets : seen.findLast(e => e.sets[0].kg === kg).sets, from = before[0].kg;
   const heavier = (from ?? 0) + (ex.step ?? 2.5);
   // After how many reps the user normally adds weight. That is a habit, so here all workouts count
   const all = entriesOf(ex, hist, true);
@@ -189,10 +224,11 @@ export function guessSets(ex, hist) {
   const ready = ups.length >= 3 ? Math.max(6, ups[ups.length >> 1]) : 8;
   const now = strength(before[0], ex);
   const reps = now === null ? 0 : Math.floor(30 * (now / load(heavier, ex) - 1)); // expected with the next weight
-  const up = ex.load !== 'assist' && (from !== null || ex.load === 'added') && !(heavier > ex.max) && first(before[0]) >= ready && reps >= 4
+  // Three times in a row with enough reps, and no more weight: the user stays there on purpose
+  const stays = seen.length > 2 && seen.slice(-3).every(e => e.sets[0].kg === from && first(e.sets[0]) >= ready);
+  const up = !stays && ex.load !== 'assist' && (from !== null || ex.load === 'added') && !(heavier > ex.max) && first(before[0]) >= ready && reps >= 4
     && !before.some(s => s.kg > from);
   let goal;
-  const of = (s, side) => (s[side] ?? s.reps)?.[0] ?? first(s);
   const set = (kg, count) => sided ? { kg, left: [count('left')], right: [count('right')] } : { kg, reps: [count('reps')] };
   if (up) {
     // If the next weight was already used lately, the goal builds on that
@@ -229,13 +265,15 @@ const counted = (ex, hist) => entriesEver(ex, hist).filter(e => !e.away && (!ex.
 
 // The way an exercise went. percent: compared with the best day.
 // stuck: no new best for a while, the last four times were no better than the four before, and the last one was weaker than the best.
+// Not in the first times after a long pause: the strength has to come back first.
 export function progress(ex, hist) {
   const points = counted(ex, hist).map(e => ({ ...e, power: power(e.sets, ex) })).filter(p => p.power.length);
   if (!points.length) return { points, record: null, stuck: false };
   const record = points.reduce((a, b) => (beats(b.power, a.power) ? b : a));
   for (const p of points) p.percent = 100 * p.power[0] / record.power[0];
   const since = points.length - 1 - points.indexOf(record), high = (...list) => Math.max(...list.map(p => p.power[0]));
-  return { points, record, since, stuck: since >= 6 && points.at(-1).day - record.day >= 28
+  const pause = points.findLastIndex((p, i) => i && p.day - points[i - 1].day > 60), back = pause > 0 && points.length - pause < 4;
+  return { points, record, since, stuck: !back && since >= 6 && points.at(-1).day - record.day >= 28
     && high(points.at(-1)) < high(record) - 1e-9 && high(...points.slice(-4)) <= high(...points.slice(-8, -4)) + 1e-9 };
 }
 
