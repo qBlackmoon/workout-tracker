@@ -8,7 +8,9 @@ const main = document.getElementById('main'), toastBox = document.getElementById
 const HOURS = 36e5, DAYS = 24 * HOURS;
 
 let data = store.load();
-let news = false, install; // a new version is ready; Chrome's offer to install the app
+const VERSION = 29; // the same number as in sw.js
+let news = false, newest, install; // a newer version is ready; this one is the newest, as far as known; Chrome's offer to install the app
+const version = () => `Version ${VERSION}${newest && !news ? ', the newest' : ''}`;
 let ui; // what is open on the screen right now; gone after a restart
 const freshUi = () => ({ entry: null, split: null, cardio: null, day: dayFirst(), typed: '', search: '', edit: false, part: null });
 let s;  // everything the screens need, worked out new for each drawing
@@ -49,6 +51,7 @@ function prepare() {
   }
   if (screen === 'log') {
     s.news = news;
+    s.version = version();
     s.askRest = timer.secs && !timer.asked && globalThis.Notification?.permission === 'default'; // only those who use the rest timer
     s.install = matchMedia('(display-mode: standalone)').matches ? null : navigator.brave && /Android/.test(navigator.userAgent) ? 'brave' : install && 'button';
     s.backupDue = saved().length - (data.backup?.workouts ?? 0) >= 4 && Date.now() - (data.backup?.at ?? 0) > 14 * DAYS;
@@ -737,10 +740,20 @@ document.addEventListener('visibilitychange', () => {
   awake = null; // the browser let the screen go when the app was left
   drawRest();
   messages()?.then(list => list.forEach(m => m.close()));
-  navigator.serviceWorker?.getRegistration().then(worker => worker?.update()).catch(() => {}); // an installed app is seldom opened anew, so it has to ask
+  checkVersion();
   if (closeOld() || s.today !== localDate()) { ui.day ||= dayFirst(); render(); }
 });
 addEventListener('storage', () => { hideToast(); data = store.load(); render(); }); // changed in another tab
+
+// Asks for a newer version at every start and return, because an installed app is seldom opened anew. Without internet nobody knows if there is one
+async function checkVersion() {
+  try {
+    const worker = await navigator.serviceWorker.register('sw.js');
+    await worker.update();
+    newest = !worker.installing && !worker.waiting;
+  } catch { newest = false; }
+  document.getElementById('version')?.replaceChildren(version()); // not render(): that could swallow a tap
+}
 
 // A new version of the app is loaded and waits for the next start. The log offers to show it now
 navigator.serviceWorker?.addEventListener('controllerchange', () => { news = true; if (route()[0] === 'log' && !ui.typed) render(); });
@@ -753,4 +766,4 @@ globalThis.history.scrollRestoration = 'manual';
 closeOld();
 ui = freshUi();
 render();
-navigator.serviceWorker?.register('sw.js');
+checkVersion();

@@ -234,7 +234,8 @@ function log(s) {
     ${dayPart(s, page)}
     ${data.draft && goOn(s, data.draft)}${data.aside.map((e, i) => aside.includes(e) && goOn(s, e, i))}
     <section class="card" id="next"><h2>Next exercise</h2>${typeBox(s)}</section>
-    <section class="card"><h2>Done so far</h2>${entryList(s, page)}${cardioPart(s, page)}</section>`;
+    <section class="card"><h2>Done so far</h2>${entryList(s, page)}${cardioPart(s, page)}</section>
+    <p><small id="version">${s.version}</small></p>`;
 }
 
 // The exercise being done right now
