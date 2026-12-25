@@ -12,6 +12,7 @@ export const num = n => numbers.format(n);
 
 const reps = list => list.map(num).join('+');
 export const isSided = set => 'left' in set;
+export const repsOf = set => isSided(set) ? [set.left, set.right] : [set.reps];
 
 export function setsText(sets, ex) {
   let out = '', kg;

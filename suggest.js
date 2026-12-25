@@ -310,7 +310,7 @@ function likely(name, kg, exercises, hist, chance) {
     .sort((a, b) => b.score - a.score);
 }
 
-const isNamed = (ex, typed) => [ex.name, ...(ex.aliases ?? [])].some(a => plain(a) === typed);
+export const isNamed = (ex, typed) => [ex.name, ...(ex.aliases ?? [])].some(a => plain(a) === typed);
 
 // Reads a typed line. Some names fit several exercises, so this gives a list, the likeliest first.
 // Empty when no exercise fits or the line is not finished yet.
@@ -370,24 +370,32 @@ export function complete(text, exercises, hist, chance, count = 5) {
   return out.slice(0, count);
 }
 
+// How many sets of the exercise being done are over: told by the rests, and by reps put right after the last one. Only a hint
+export function setsDone({ rest, own = [] }) {
+  let n = rest?.n ?? 0;
+  while (own.some(x => parseInt(x) === n && !x.endsWith('kg'))) n++;
+  return n;
+}
+
 // --- New exercises ---
 
 const PARTS = [
-  [/calf|calves|wade/, 'calves'], [/leg curl|hamstring|rdl|deadlift|kreuzheben|good morning/, 'hamstrings'],
-  [/leg press|leg ext|squat|bss|lunge|quad|bein|step up/, 'quads'], [/adduct|abduct|hip|glute/, 'hips'],
-  [/crunch|sit up|plank|leg raise|oblique|ab |abs|bauch/, 'abs'], [/back ext|lower back|hyper/, 'lowerback'],
-  [/wrist|forearm|reverse curl/, 'forearms'], [/tricep|pushdown|ohte|skull|kickback|dip/, 'triceps'],
-  [/curl|bicep/, 'biceps'], [/shoulder|lateral|raise|overhead|military|rear delt|face pull|shrug|schulter/, 'shoulders'],
-  [/bench|bp |fly|chest|press|push up|brust|pec/, 'chest'], [/row|pull|lat |back|chin up|rudern|latzug|muscle up/, 'back'],
+  [/cal[fv]|wade|tibia/, 'calves'], [/leg curl|hamstring|rdl|deadlift|kreuzheben|good morning|nordic|beinbeuger/, 'hamstrings'],
+  [/crunch|sit up|plank|leg raise|knee raise|beinheben|oblique|twist|wood ?chop|ab |abs|bauch/, 'abs'],
+  [/leg press|leg ext|squat|bss|lunge|quad|bein|step up|kniebeug|ausfall/, 'quads'], [/addu|abdu|hip|glute/, 'hips'], [/back ext|lower back|hyper|ruckenstreck/, 'lowerback'],
+  [/wrist|forearm|unterarm|farmer|reverse curl/, 'forearms'], [/tri[cz]ep|pushdown|ohte|overhead ext|skull|french press|jm press|close grip bench|kickback|dip/, 'triceps'],
+  [/curl|bi[cz]ep/, 'biceps'],
+  [/shoulder|(?<!iso |uni)lateral(?! pull)|raise|overhead|ohp|military|arnold|rear delt|reverse.*(fly|pec)|(fly|pec).*reverse|face pull|shrug|upright|handstand|pike|schulter|seitheben|frontheben/, 'shoulders'],
+  [/bench|bp |fly|chest(?! support)|press|push up|pushup|crossover|brust|bankdr|liegest|fliegende|pec/, 'chest'], [/row|pull|lat |back|chin up|rudern|latzug|klimmz|muscle up|front lever/, 'back'],
 ];
-const BODYWEIGHT = /pull up|pullup|chin up|dip|push up|pushup|plank|sit up|muscle up|leg raise/;
+const BODYWEIGHT = /pull up|pullup|chin up|dip|push up|pushup|plank|sit up|muscle up|leg raise|klimmz|liegest/;
 
-// A first guess for a new exercise, which the user can correct
+// A first guess for a new exercise, which the user can correct. No group when the name does not tell
 export function guessExercise(name) {
   const text = plain(name) + ' ';
   return {
-    group: PARTS.find(([words]) => words.test(text))?.[1] ?? 'chest',
-    load: BODYWEIGHT.test(text) ? 'added' : 'total',
+    group: PARTS.find(([words]) => words.test(text))?.[1],
+    load: /assist/.test(text) ? 'assist' : BODYWEIGHT.test(text) ? 'added' : 'total',
     oneSided: /one arm|one leg|1 arm|single|uni|iso|bulgarian|bss/.test(text),
   };
 }

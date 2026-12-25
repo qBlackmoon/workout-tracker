@@ -1,18 +1,18 @@
-import { isSided, num, plain, setsText, split } from './notation.js';
+import { isSided, num, plain, repsOf, setsText, split } from './notation.js';
 import * as store from './store.js';
 import * as S from './suggest.js';
 import * as T from './timer.js';
-import { CARDIO, dateText, dayText, exerciseForm, exerciseList, hitList, html, kgText, screens } from './view.js';
+import { CARDIO, dateText, dayText, exerciseForm, exerciseList, hitList, html, kgText, screens, setButtons, turn } from './view.js';
 
 const main = document.getElementById('main'), toastBox = document.getElementById('toast'), dialog = document.getElementById('dialog'), restBar = document.getElementById('rest');
 const HOURS = 36e5, DAYS = 24 * HOURS;
 
 let data = store.load();
-const VERSION = 29; // the same number as in sw.js
+const VERSION = 30; // the same number as in sw.js
 let news = false, newest, install; // a newer version is ready; this one is the newest, as far as known; Chrome's offer to install the app
 const version = () => `Version ${VERSION}${newest && !news ? ', the newest' : ''}`;
 let ui; // what is open on the screen right now; gone after a restart
-const freshUi = () => ({ entry: null, split: null, cardio: null, day: dayFirst(), typed: '', search: '', edit: false, part: null });
+const freshUi = () => ({ entry: null, split: null, set: null, cardio: null, day: dayFirst(), typed: '', search: '', edit: false, part: null });
 let s;  // everything the screens need, worked out new for each drawing
 
 const localDate = (at = new Date()) => new Date(at - at.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -29,6 +29,7 @@ const onLog = () => ['log', 'doing'].includes(route()[0]);
 const current = () => data.workouts.find(w => w.open) ?? data.workouts.findLast(w => w.date === localDate());
 const isBare = w => !w.entries.length && !w.cardio?.length && !w.raw && !w.note && !dayText(w);
 const saved = () => data.workouts.filter(w => !isBare(w));
+const unsaved = () => [...data.aside, ...data.draft && begun(data.draft) ? [data.draft] : []]; // begun, but in no workout yet
 
 // A new page starts with sleep and drinks when the user usually fills them in, until they close that part
 let dayClosed;
@@ -58,7 +59,7 @@ function prepare() {
   } else if (screen === 'history') s.saved = saved().reverse();
   else if (screen === 'backup') {
     s.canShare = !!shareable();
-    s.unsaved = [...data.aside, ...data.draft && begun(data.draft) ? [data.draft] : []];
+    s.unsaved = unsaved();
   }
 }
 
@@ -68,6 +69,9 @@ function filled(id) {
   return { ex: id, own: [], sets: S.guessSets(ex, s.hist)?.sets ?? [blank(), blank()] };
 }
 
+const named = name => plain(name) && data.exercises.find(ex => S.isNamed(ex, plain(name)));
+const capital = name => name.slice(0, 1).toUpperCase() + name.slice(1);
+
 // What the typed text may mean: full lines to save, lines to pick, or a new exercise
 function hits() {
   const text = ui.typed;
@@ -75,8 +79,7 @@ function hits() {
     .map(l => ({ ...l, log: true, line: `${l.ex.name} ${setsText(l.sets, l.ex)}${l.note ? ', ' + l.note : ''}` }));
   for (const c of S.complete(text, data.exercises, s.hist, s.chance)) if (!list.some(l => l.line === c.line)) list.push(c);
   const [name] = split(text);
-  const known = data.exercises.some(e => [e.name, ...e.aliases ?? []].some(a => plain(a) === plain(name)));
-  if (name.length > 2 && !known) list.push({ name: name[0].toUpperCase() + name.slice(1) });
+  if (name.length > 2 && !named(name)) list.push({ name: capital(name) });
   return list;
 }
 
@@ -156,11 +159,12 @@ restBar.addEventListener('click', e => {
   if (el.dataset.by) T.adjust(timer, restFor(), +el.dataset.by, now);
   else {
     T.press(timer, restFor(), now);
-    // A rest comes after a set, so now the next one is up. Right after the last rest or after picking the exercise no set can be over,
-    // unless its reps were put right already
-    const n = draft?.rest?.n ?? 0, over = draft?.own?.some(x => parseInt(x) === n && !x.endsWith('kg'));
-    if (timer.from === now && draft && (over || now - (draft.rest?.at ?? draft.at ?? 0) > 4.5e4)) {
-      draft.rest = { n: Math.min(n + 1, draft.sets.length), at: now };
+    // A rest comes after a set, so now the next one is up. Right after the last rest or after coming from another exercise no set can be
+    // over, unless its reps were put right already
+    const n = draft?.rest?.n ?? 0, done = draft && S.setsDone(draft);
+    if (timer.from === now && draft && (done > n || now - Math.max(draft.rest?.at ?? 0, draft.picked ?? draft.at ?? 0) > 4.5e4)) {
+      draft.rest = { n: Math.min(Math.max(done, n + 1), draft.sets.length), at: now };
+      ui.set = null; // short rests belong to the next set now
       keep();
       render();
     }
@@ -189,7 +193,7 @@ function change(work, text) {
   work();
   const saved = keep();
   render();
-  if (text && saved) toast(text, () => { data = JSON.parse(before); keep(); render(); });
+  if (text && saved) toast(text, () => { data = JSON.parse(before); watch(); keep(); render(); });
 }
 
 let toastTimer;
@@ -213,12 +217,22 @@ function toast(text, undo) {
 }
 
 // Asks with buttons. Resolves to the value of the button and the form, or to '' when closed.
+let closedAt = -Infinity; // when the last dialog closed. A second tap must not hit what was behind it, also not the menu or the rest bar
+addEventListener('click', e => {
+  if (performance.now() - closedAt > 400) return;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+
 function ask(title, body, buttons) {
   dialog.innerHTML = html`<form method="dialog"><h2>${title}</h2>${body}
     <div class="actions">${buttons.map(([value, label, look]) => html`<button value="${value}" class="${look}" ${!value && 'formnovalidate'}>${label}</button>`)}</div></form>`;
   dialog.returnValue = '';
   dialog.showModal();
-  return new Promise(done => dialog.addEventListener('close', () => done({ value: dialog.returnValue, form: new FormData(dialog.firstChild) }), { once: true }));
+  return new Promise(done => dialog.addEventListener('close', () => {
+    closedAt = performance.now();
+    done({ value: dialog.returnValue, form: new FormData(dialog.firstChild) });
+  }, { once: true }));
 }
 
 // --- The workout on the screen ---
@@ -246,18 +260,30 @@ const toEntry = ({ ex, sets, note }) => ({ ex, sets, ...(note && { note }) });
 // Not only looked at: something was changed or typed, a rest started, or it was open for over a minute
 const begun = draft => !draft.own || draft.touched || draft.rest || Date.now() - draft.at > 6e4;
 
+// Whether an exercise was only looked at depends on the time its own screen was open. So that time ends when the screen is left
+function watch() {
+  const { draft } = data, here = route()[0] === 'doing';
+  if (!draft || begun(draft) || here === 'at' in draft) return;
+  if (here) draft.at = Date.now(); else delete draft.at;
+  keep();
+}
+
 // The exercise being done makes room, for another one or because the day is over. Once begun, it waits on the log
 function putAside({ id, date, away }) {
   if (data.draft && begun(data.draft)) data.aside.push({ ...data.draft, page: { id, date, away } });
   data.draft = null;
 }
 
+// What waits for a page gets its new date and gym too, because the page may be gone before that is saved
+const tellAside = w => { for (const { page } of data.aside) if (page.id === w.id) Object.assign(page, { date: w.date, away: w.away }); };
+
 // The numbers after the one the user put right are guessed again. Not those they have set themselves, and not in other sets
 // that are done: before the last rest, or with short rests in them
 function guessOn(entry, { f, i, k }) {
+  if (f !== 'kg') ui.set = +i; // the set the user is at
   if (!entry.own || +k) return;
   entry.own = [...new Set([...entry.own, `${i}-${f}`])];
-  const done = entry.sets.flatMap((set, j) => j !== +i && (j < entry.rest?.n || (set.reps ?? set.left).length > 1) ? ['reps', 'left', 'right'].map(side => `${j}-${side}`) : []);
+  const done = entry.sets.flatMap((set, j) => j !== +i && (j < entry.rest?.n || repsOf(set).some(list => list.length > 1)) ? ['reps', 'left', 'right'].map(side => `${j}-${side}`) : []);
   entry.sets = S.follow(s.ex(entry.ex), s.hist, entry.sets, { i: +i, f, own: new Set([...entry.own, ...done]) });
 }
 const lineOf = e => `${s.ex(e.ex).name} ${setsText(e.sets, s.ex(e.ex))}`;
@@ -265,9 +291,11 @@ const lineOf = e => `${s.ex(e.ex).name} ${setsText(e.sets, s.ex(e.ex))}`;
 function log(entry) {
   const best = S.isBest(s.ex(entry.ex), entry.sets, s.hist, s.page), text = `${best ? 'New best' : 'Saved'}: ${lineOf(entry)}`, doing = route()[0] === 'doing';
   switchedAt = performance.now();
+  if (entry === data.draft) entry.touched ||= 'saved'; // so after Undo it stays until the user says it was not done
   change(() => {
-    place().entries.push(toEntry(entry));
-    if (entry === data.draft || (data.draft?.ex === entry.ex && !begun(data.draft))) data.draft = null; // a typed line leaves alone what was begun
+    const w = place();
+    if (entry === data.draft) data.draft = null; else putAside(w); // a rest after a typed line belongs to that line
+    w.entries.push(toEntry(entry));
     ui.typed = '';
   }, text);
   if (doing) leave(); else document.getElementById('next').scrollIntoView();
@@ -283,7 +311,8 @@ function leave() {
 function pick(entry) {
   if (s.log) return goOn(!entry.touched && [data.draft, ...s.aside].find(e => e?.ex === entry.ex) || { ...entry, at: Date.now() });
   ui.typed = '';
-  ui.split = null;
+  ui.split = ui.set = null;
+  switchedAt = performance.now();
   change(() => { ui.entry = place().entries.push(toEntry(entry)) - 1; });
   document.getElementById('close').scrollIntoView({ block: 'nearest' });
 }
@@ -299,22 +328,31 @@ function goOn(next) {
     if (next === data.draft) return;
     putAside(w);
     data.aside = data.aside.filter(e => e !== next);
-    data.draft = draft;
+    data.draft = { ...draft, picked: Date.now() };
   });
 }
 
+// typed: what stands in the box on the log, maybe with numbers for it already
 async function addExercise(name, typed) {
-  const guess = S.guessExercise(name);
-  const { value, form } = await ask('New exercise', exerciseForm(name, guess), [['add', 'Add', 'primary'], ['', 'Cancel']]);
+  const answer = ask('New exercise', exerciseForm(name), [['add', 'Add', 'primary'], ['', 'Cancel']]);
+  dialog.querySelector('[name=name]').dispatchEvent(new Event('input', { bubbles: true })); // the first guess
+  const { value, form } = await answer;
   if (!value) return;
-  const ex = { id: store.newId(), name: form.get('name').trim(), aliases: [], group: form.get('group'), oneSided: form.has('oneSided'), load: form.get('load') };
+  const ex = { id: store.newId(), name: form.get('name').trim(), aliases: [], group: form.get('group'), oneSided: form.has('oneSided'), load: form.get('load'), added: localDate() };
+  if (!s.page) { // on the list of all exercises: on to its own page
+    change(() => { data.exercises.push(ex); }, `Added ${ex.name}`);
+    location.hash = `#exercises/${ex.id}`;
+    return;
+  }
   data.exercises.push(ex);
   prepare();
   const [short, sets] = split(typed), after = typed.slice(ex.name.length);
-  const longer = ex.name.length > short.length && typed.toLowerCase().startsWith(ex.name.toLowerCase()) && /^\s/.test(after); // "Hack 2 30kg 8" is "Hack 2", not "Hack"
-  const rest = longer ? after.trim() : sets, line = S.readAs(ex, rest, s.hist);
+  const longer = ex.name.length > short.length && typed.toLowerCase().startsWith(ex.name.toLowerCase()) && /^(\s|$)/.test(after); // "Hack 2 30kg 8" is "Hack 2", not "Hack"
+  const rest = longer ? after.trim() : sets;
+  const lone = /^\+?\s*[\d.,]+\s*(kg)?$/i.test(rest) && (ex.load !== 'added' || /[+k.,]/i.test(rest)); // a number alone is the weight, but with body weight the reps
+  const line = !lone && S.readAs(ex, rest, s.hist);
   const entry = line ? { ex: ex.id, sets: line.sets, note: line.note, touched: true } : filled(ex.id);
-  if (!line && /^\+?\s*[\d.,]+\s*kg$/i.test(rest)) { // only the weight was typed
+  if (lone) {
     for (const set of entry.sets) set.kg = number(rest);
     entry.touched = true;
     entry.own = ['0-kg'];
@@ -322,11 +360,22 @@ async function addExercise(name, typed) {
   pick(entry);
 }
 
+// The form for it: all but the name is guessed from the name, as long as the user has not set it. No name can be there twice
+dialog.addEventListener('input', ({ target: el }) => {
+  if (el.name !== 'name') return void (el.dataset.own = true);
+  const { group, load, oneSided } = el.form.elements, guess = S.guessExercise(el.value), twin = named(el.value);
+  if (!group.dataset.own) group.value = guess.group ?? '';
+  if (!load.dataset.own) load.value = guess.load;
+  if (!oneSided.dataset.own) oneSided.checked = guess.oneSided;
+  el.setCustomValidity(!el.value.trim() ? 'It needs a name.' : twin ? `You already have it: ${twin.name}.` : '');
+});
+
 // A typed line or a row below it
 function take(hit) {
   if (!hit) return;
   if (hit.name) return addExercise(hit.name, ui.typed);
-  const entry = hit.sets.length && /\d/.test(ui.typed) ? { ex: hit.ex.id, sets: structuredClone(hit.sets), note: hit.note, touched: true } : filled(hit.ex.id);
+  const { ex } = hit, onlyName = !/\d/.test(ui.typed) || [ex.name, ...ex.aliases ?? []].some(a => plain(a).startsWith(plain(ui.typed))); // a name can hold a number too
+  const entry = hit.log || (hit.sets.length && !onlyName) ? { ex: ex.id, sets: structuredClone(hit.sets), note: hit.note, touched: true } : filled(ex.id);
   if (hit.log && s.log) return log(entry);
   pick(entry);
 }
@@ -362,6 +411,10 @@ function showNumbers(editor, entry, typing, from) {
     if (from && box !== from && input.value !== text) input.animate({ backgroundColor: ['var(--accent)', 'var(--bg)'], color: ['var(--on-accent)', 'var(--text)'] }, 700);
     input.value = text;
   }
+  if (!entry) return;
+  for (const hint of editor.querySelectorAll('[data-turn]')) hint.textContent = hint.className = turn(entry, +hint.dataset.turn);
+  const buttons = editor.querySelector('.small');
+  if (ui.set !== null && Math.min(ui.set, entry.sets.length - 1) !== +buttons.dataset.at) buttons.outerHTML = setButtons(s, entry, editor.dataset.target); // only then: a new button under the finger swallows the tap
 }
 
 const resort = () => data.workouts.sort((a, b) => a.date.localeCompare(b.date));
@@ -387,20 +440,21 @@ const actions = {
     showNumbers(editorOf(el), entry, null, box);
   },
   'set-more': el => grow(el, entry => {
+    ui.set = entry.sets.length; // the new one
     const { sets } = entry, last = sets.at(-1), less = reps => [Math.max(1, Math.ceil(reps[0]) - 1)];
     sets.push(!last ? filled(entry.ex).sets[0] : isSided(last) ? { kg: last.kg, left: less(last.left), right: less(last.right) } : { kg: last.kg, reps: less(last.reps) });
   }),
   'set-less': el => change(() => {
-    const entry = entryAt(el), { sets } = entry, last = sets.at(-1), lists = isSided(last) ? [last.left, last.right] : [last.reps];
-    if (lists[0].length > 1) lists.forEach(l => l.length > 1 && l.pop());
-    else sets.pop();
+    const entry = entryAt(el), { sets } = entry;
+    sets.pop();
     if (entry.own) entry.own = entry.own.filter(x => parseInt(x) < sets.length);
     if (entry.rest) entry.rest.n = Math.min(entry.rest.n, sets.length);
     ui.split = null;
   }),
-  rest: el => grow(el, ({ sets }) => {
-    const last = sets.at(-1);
-    for (const list of isSided(last) ? [last.left, last.right] : [last.reps]) list.push(Math.max(1, Math.round(list.at(-1) / 3)));
+  rest: el => grow(el, ({ sets }) => { for (const list of repsOf(sets[el.dataset.i])) list.push(Math.max(1, Math.round(list.at(-1) / 3))); }),
+  'rest-less': el => change(() => { // the lowest row, which one arm alone may have
+    const lists = repsOf(entryAt(el).sets[el.dataset.i]), n = Math.max(...lists.map(list => list.length));
+    for (const list of lists) if (n > 1 && list.length === n) list.pop();
   }),
   split(el) { ui.split = `${editorOf(el).dataset.target}-${entryAt(el).sets.length - 1}`; render(); },
 
@@ -408,6 +462,7 @@ const actions = {
   choose: el => pick(filled(el.dataset.ex)),
   'go-on': el => goOn(data.aside[el.dataset.i] ?? data.draft),
   hit: el => take(s.hits[+el.dataset.i]),
+  new: () => addExercise(capital(split(ui.typed)[0] || ui.search), ui.typed),
   save: () => log(data.draft),
   discard() {
     change(() => { data.draft = null; }, begun(data.draft) && `${lineOf(data.draft)} was not saved`);
@@ -440,7 +495,7 @@ const actions = {
     render();
   },
 
-  open(el) { ui.entry = +el.dataset.i; ui.split = null; render(); document.getElementById('close').scrollIntoView({ block: 'nearest' }); },
+  open(el) { ui.entry = +el.dataset.i; ui.split = ui.set = null; render(); document.getElementById('close').scrollIntoView({ block: 'nearest' }); },
   close() { ui.entry = null; ui.split = null; render(); },
   up: () => change(() => {
     const { entries } = place(), i = ui.entry;
@@ -501,13 +556,18 @@ const actions = {
     location.hash = '#history';
   },
 
+  'delete-exercise'() {
+    const ex = s.ex(route()[1]);
+    change(() => { data.exercises = data.exercises.filter(x => x !== ex); }, `Deleted ${ex.name}`);
+    location.hash = '#exercises';
+  },
   edit() { ui.edit = !ui.edit; },
   async same() {
     const from = s.ex(route()[1]), to = s.ex(document.getElementById('same').value);
     if (!to) return;
     change(() => {
       for (const e of [...data.workouts.flatMap(w => w.entries), ...data.aside, data.draft]) if (e?.ex === from.id) e.ex = to.id;
-      if (from.setup) to.setup ??= from.setup;
+      if (from.setup) to.setup = [...new Set([to.setup, from.setup])].filter(Boolean).join('; ');
       to.aliases = [...new Set([...to.aliases ?? [], ...from.aliases ?? [], from.name.toLowerCase()])];
       data.exercises = data.exercises.filter(x => x !== from);
     }, `${from.name} is now part of ${to.name}`);
@@ -560,7 +620,9 @@ async function loadFile(file) {
   try { read = store.read(await file.text()); } catch (error) { return ask('This file does not work', html`<p>${error.message}</p>`, [['', 'OK', 'primary']]); }
   let next = read;
   if (saved().length || data.exercises.length) {
-    const { value } = await ask('Load this file?', html`<p>The file has ${read.workouts.length} workouts. You have ${saved().length} here.</p>`,
+    const open = unsaved().map(e => s.ex(e.ex).name).join(', ');
+    const { value } = await ask('Load this file?', html`<p>The file has ${read.workouts.length} workouts. You have ${saved().length} here.</p>
+      ${open && html`<p>Not saved yet, and gone if you replace everything: <b>${open}</b>.</p>`}`,
       [['add', 'Add what is missing here', 'primary'], ['replace', 'Replace everything here', 'danger'], ['', 'Cancel']]);
     if (!value) return;
     if (value === 'add') next = store.merge(data, read);
@@ -638,6 +700,7 @@ main.addEventListener('change', e => {
     if (value) change(() => {
       const w = place();
       w.date = value;
+      tellAside(w);
       if (w.open) endPage(w);
       delete w.dateGuessed;
       resort();
@@ -646,9 +709,11 @@ main.addEventListener('change', e => {
     change(() => {
       const w = place();
       if (el.checked) w.away = true; else delete w.away;
-      if (!w.open || !data.draft || data.draft.touched === true || data.draft.rest) return;
+      tellAside(w);
+      if (!w.open) return;
       prepare();
-      data.draft.sets = filled(data.draft.ex).sets; // picked before, no number changed and no set done yet: now the numbers of the other gym
+      // Picked before, no number changed and no set done yet: now the numbers of the other gym
+      for (const e of [data.draft, ...s.aside]) if (e && e.touched !== true && !e.rest) e.sets = filled(e.ex).sets;
     });
   } else if ('preNew' in d) {
     if (!value.trim()) return;
@@ -657,7 +722,9 @@ main.addEventListener('change', e => {
     setTimeout(render, 250); // not at once: drawing now would swallow the tap that ended the typing
   } else if (d.ex && el.id.startsWith('ex-')) {
     const ex = s.ex(route()[1]), v = el.type === 'checkbox' ? el.checked : ['step', 'max'].includes(d.ex) ? number(value) : value.trim();
-    if (d.ex === 'name' && !v) return void (el.value = ex.name);
+    const twin = d.ex === 'name' && !S.isNamed(ex, plain(v)) && named(v); // its own name in other letters is fine
+    if (twin) toast(`You already have it: ${twin.name}. "Same as another" below joins the two.`);
+    if (d.ex === 'name' && (!v || twin)) return void (el.value = ex.name);
     if (v) ex[d.ex] = v; else delete ex[d.ex];
     main.querySelector('h1').textContent = ex.name;
     keep();
@@ -704,12 +771,7 @@ addEventListener('hashchange', () => {
   was = location.hash;
   const left = data.workouts.filter(w => w.open || !isBare(w) || w.id === route()[1]);
   if (left.length < data.workouts.length) { data.workouts = left; keep(); } // "Add a past workout", then left empty
-  // Whether an exercise was only looked at depends on the time its own screen was open
-  const { draft } = data, here = route()[0] === 'doing';
-  if (draft && !begun(draft) && here !== ('at' in draft)) {
-    if (here) draft.at = Date.now(); else delete draft.at;
-    keep();
-  }
+  watch();
   ui = { ...freshUi(), search: back ? ui.search : '' };
   render();
   main.focus({ preventScroll: true });
@@ -719,7 +781,6 @@ addEventListener('hashchange', () => {
 // The log stops writing to this page. What was begun and not saved waits on the log until the user says if it was done
 function endPage(w) {
   putAside(w);
-  for (const { page } of data.aside) if (page.id === w.id) Object.assign(page, { date: w.date, away: w.away }); // may have changed since
   delete w.open;
 }
 
@@ -764,6 +825,7 @@ addEventListener('appinstalled', () => { install = null; render(); });
 
 globalThis.history.scrollRestoration = 'manual';
 closeOld();
+watch();
 ui = freshUi();
 render();
 checkVersion();

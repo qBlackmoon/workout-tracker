@@ -1,5 +1,5 @@
 // Turns the data into HTML. Nothing in here changes data; app.js does that.
-import { isSided, num, search, setsText } from './notation.js';
+import { isSided, num, repsOf, search, setsText } from './notation.js';
 import * as S from './suggest.js';
 
 // --- HTML that escapes everything put into it ---
@@ -64,34 +64,47 @@ const stepper = (id, label, value, by, field) => html`<span class="stepper" role
 
 export const kgText = (kg, ex) => kg !== null ? num(kg) : ex.load === 'added' ? '0' : '';
 
+// Does this set show a weight of its own?
+const apart = (s, { sets, own }, target, i) => !i || sets[i].kg !== sets[i - 1].kg || s.ui.split === `${target}-${i}` || own?.includes(`${i}-kg`);
+
+// A hint for those who use the rest timer
+export function turn(entry, i) {
+  const n = entry.rest && S.setsDone(entry);
+  return i < n ? 'done' : i === n ? 'next' : '';
+}
+
+// Below the sets. A short rest belongs to the set the user is at: the one with the reps they changed last, or the next one after a rest
+export function setButtons(s, entry, target) {
+  const { sets, rest } = entry, last = sets.length - 1, at = Math.min(s.ui.set ?? rest?.n ?? last, last), set = sets[at], where = last > 0 && `, set ${at + 1}`;
+  return html`<div class="small" data-at="${at}">
+      <button type="button" data-do="set-more" id="${target}-more">+ Set</button>
+      ${set && html`<button type="button" data-do="rest" data-i="${at}" id="${target}-rest">+ Short rest${where}</button>`}
+      ${last > 0 && html`<button type="button" data-do="set-less" id="${target}-less">− Set</button>`}
+      ${last > 0 && !apart(s, entry, target, last) && html`<button type="button" data-do="split" id="${target}-split">Other weight</button>`}
+      ${set && repsOf(set).some(list => list.length > 1) && html`<button type="button" data-do="rest-less" data-i="${at}" id="${target}-rest-less">− Short rest${where}</button>`}
+    </div>`;
+}
+
 // Weight and reps of one exercise. target: "draft", or the place in the list of the workout on screen.
 function editor(s, entry, target) {
-  const ex = s.ex(entry.ex), { sets, rest } = entry;
-  const apart = i => !i || sets[i].kg !== sets[i - 1].kg || s.ui.split === `${target}-${i}` || entry.own?.includes(`${i}-kg`); // has a weight of its own
-  const turn = i => rest && (i < rest.n ? 'done' : i === rest.n && 'next'); // told by the rests, only as a hint
+  const ex = s.ex(entry.ex), { sets } = entry;
   const lines = sets.map((set, i) => {
     const sides = isSided(set) ? ['left', 'right'] : ['reps'], sided = sides.length > 1;
-    return html`${apart(i) && html`<div class="line">
+    return html`${apart(s, entry, target, i) && html`<div class="line">
         <span class="label">${KG[ex.load] ?? KG.total}${i > 0 && html`<small>from set ${i + 1}</small>`}</span>
         ${stepper(`${target}-kg-${i}`, `${KG[ex.load] ?? KG.total}, set ${i + 1}`, kgText(set.kg, ex), ex.step ?? 2.5, { f: 'kg', i })}
       </div>`}
-      ${set[sides[0]].map((_, k) => html`<div class="line ${sided && 'sided'}">
-        <span class="label">${k ? 'short rest' : html`Set ${i + 1}${turn(i) && html` <small class="${turn(i)}">${turn(i)}</small>`}`}</span>
-        ${sides.map(f => set[f][k] !== undefined && html`<div class="side">
+      ${Array.from({ length: Math.max(...repsOf(set).map(list => list.length)) }, (_, k) => html`<div class="line ${sided && 'sided'}">
+        <span class="label">${k ? 'short rest' : html`Set ${i + 1} <small data-turn="${i}" class="${turn(entry, i)}">${turn(entry, i)}</small>`}</span>
+        ${sides.map(f => html`<div class="side">${set[f][k] !== undefined && html`
           ${sided && html`<abbr title="${f}">${f === 'left' ? 'L' : 'R'}</abbr>`}
-          ${stepper(`${target}-${f}-${i}-${k}`, `Reps${sided ? ' ' + f : ''}, set ${i + 1}${k ? ', after a short rest' : ''}`, num(set[f][k]), 1, { f, i, k })}
+          ${stepper(`${target}-${f}-${i}-${k}`, `Reps${sided ? ' ' + f : ''}, set ${i + 1}${k ? ', after a short rest' : ''}`, num(set[f][k]), 1, { f, i, k })}`}
         </div>`)}
       </div>`)}`;
   });
-  const last = sets.length - 1, rested = last >= 0 && (sets[last].reps ?? sets[last].left).length > 1;
   return html`<div class="editor" data-target="${target}">
     ${lines}
-    <div class="small">
-      <button type="button" data-do="set-more" id="${target}-more">+ Set</button>
-      ${last >= 0 && html`<button type="button" data-do="rest" id="${target}-rest">+ Short rest</button>`}
-      ${(last > 0 || rested) && html`<button type="button" data-do="set-less" id="${target}-less">− ${rested ? 'Short rest' : 'Set'}</button>`}
-      ${last > 0 && !apart(last) && html`<button type="button" data-do="split" id="${target}-split">Other weight</button>`}
-    </div>
+    ${setButtons(s, entry, target)}
     <label class="field inline">Note <input type="text" id="${target}-note" data-note autocomplete="off" value="${entry.note}"></label>
   </div>`;
 }
@@ -108,8 +121,7 @@ function facts(s, ex) {
   return html`<dl>
       <dt>Last time</dt><dd>${setsText(g.last.sets, ex)} <small>${dateText(g.last.date)}${g.last.away ? ', another gym' : newest > g.last.date && ', your gym'}</small>${g.last.note && html`<small class="said">${g.last.note}</small>`}</dd>
       <dt>Goal</dt><dd>${setsText(g.goal, ex)}${g.up && !p.stuck && html` <small>ready for more weight</small>`}</dd>
-    </dl>
-    ${p.stuck && !s.hist.away && html`<p class="note">${stuckText(p, ex)}</p>`}`;
+    </dl>`;
 }
 
 // The exercises of a workout. A tap opens one to change it.
@@ -135,7 +147,8 @@ function entryList(s, w) {
 const typeBox = s => html`<form>
     <input id="type" type="text" enterkeyhint="done" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type an exercise or a whole line" placeholder="Type it: Bench 60kg 8 7" value="${s.ui.typed}">
   </form>
-  <div id="hits">${hitList(s)}</div>`;
+  <div id="hits">${hitList(s)}</div>
+  <button type="button" data-do="new" id="new">Add a new exercise</button>`;
 
 export const hitList = s => html`${s.ui.typed ? html`<ul class="list">${s.hits.map((h, i) => html`<li><button type="button" class="row ${h.log && 'strong'}" data-do="hit" data-i="${i}">
   <span>${h.name ? html`New exercise: ${h.name}` : h.log ? html`${s.log ? 'Save' : 'Add'} ${h.line}` : h.line}</span></button></li>`)}</ul>` : s.log && s.data.exercises.length > 0 && offers(s)}`;
@@ -155,8 +168,9 @@ function daysSince(s, groups) {
 function offers(s) {
   const { exercises, draft } = s.data, region = REGIONS[s.ui.part], here = [draft, ...s.aside, ...s.page.entries].map(e => e?.ex);
   const left = exercises.filter(ex => !ex.retired && !here.includes(ex.id));
-  const list = region ? left.filter(ex => region.includes(ex.group)).sort((a, b) => s.chance(b.id) - s.chance(a.id))
-    : s.ranked.map(r => s.ex(r.id)).filter(ex => left.includes(ex)).slice(0, 6);
+  const fits = region ? left.filter(ex => region.includes(ex.group)).sort((a, b) => s.chance(b.id) - s.chance(a.id)) : s.ranked.map(r => s.ex(r.id)).filter(ex => left.includes(ex));
+  const fresh = left.filter(ex => ex.added >= s.page.date && (!region || fits.includes(ex))).slice(-3); // just added, so it is probably next
+  const list = [...new Set([...fresh, ...fits])].slice(0, region ? undefined : 6);
   const parts = Object.keys(REGIONS).filter(name => left.some(ex => REGIONS[name].includes(ex.group)));
   const ago = days => days !== undefined && html`<small>${days ? `${days} d` : 'today'}</small>`;
   return html`${parts.length > 0 && html`<div class="parts" role="group" aria-label="Part of the body, days since the last time">${parts.map(name => html`<button type="button" class="chip" id="part-${name}" data-do="part" data-part="${name}" aria-pressed="${yes(s.ui.part === name)}">${name}${ago(daysSince(s, REGIONS[name]))}</button>`)}</div>`}
@@ -216,13 +230,13 @@ const INSTALL = {
 
 // An exercise that was begun and can be gone on with. i: its place among those put aside. Which set is next is told by the rests
 const goOn = (s, e, i) => html`<button type="button" class="row card strong" id="go-${i ?? 'on'}" data-do="go-on" data-i="${i}">
-  <span>Go on: ${s.ex(e.ex).name}<small>${e.rest?.n < e.sets.length ? `Set ${e.rest.n + 1} is next` : 'Not saved yet'}</small></span><span class="sets">${setsText(e.sets, s.ex(e.ex))}</span></button>`;
+  <span>Go on: ${s.ex(e.ex).name}<small>${e.rest && S.setsDone(e) < e.sets.length ? `Set ${S.setsDone(e) + 1} is next` : 'Not saved yet'}</small></span><span class="sets">${setsText(e.sets, s.ex(e.ex))}</span></button>`;
 
 function log(s) {
-  const { data, page, aside } = s, dayOf = e => (data.workouts.find(w => w.id === e.page.id) ?? e.page).date;
+  const { data, page, aside } = s;
   return html`<header><h1>${dateText(page.date)}</h1></header>
     ${s.news && html`<button type="button" class="row card strong" data-do="reload" id="news"><span>New version ready<small>Tap to use it. Everything you logged stays.</small></span>${GO}</button>`}
-    ${data.aside.map((e, i) => !aside.includes(e) && html`<section class="card warn"><p>Not saved on ${dateText(dayOf(e))}: <b>${s.ex(e.ex).name} ${setsText(e.sets, s.ex(e.ex))}</b></p>
+    ${data.aside.map((e, i) => !aside.includes(e) && html`<section class="card warn"><p>Not saved on ${dateText(e.page.date)}: <b>${s.ex(e.ex).name} ${setsText(e.sets, s.ex(e.ex))}</b></p>
       <div class="actions"><button type="button" data-do="late" data-i="${i}" data-done id="late-${i}">Save it</button><button type="button" class="danger" data-do="late" data-i="${i}" id="late-no-${i}">Don't save</button></div></section>`)}
     ${s.askRest && html`<section class="card"><p>Show a message when a rest is over and you are in another app?</p>
       <div class="actions"><button type="button" data-do="tell" data-yes id="tell-yes">Yes</button><button type="button" data-do="tell" id="tell-no">No</button></div></section>`}
@@ -303,6 +317,7 @@ export function exerciseList(s) {
 function exercises(s, id) {
   if (id) return exercise(s, id);
   return html`<header><h1>Exercises</h1></header>
+    <div class="actions"><button type="button" data-do="new" id="new">Add a new exercise</button></div>
     <label class="field card">Search <input type="search" id="search" data-search autocomplete="off" value="${s.ui.search}"></label>
     <div id="found">${exerciseList(s)}</div>`;
 }
@@ -312,7 +327,8 @@ const select = (name, options, value) => html`<select data-ex="${name}" id="ex-$
 function exercise(s, id) {
   const ex = s.ex(id);
   if (!ex) return html`${back('exercises', 'Exercises')}<p class="empty">This exercise is gone.</p>`;
-  const p = S.progress(ex, s.hist), g = S.guessSets(ex, s.hist);
+  const p = S.progress(ex, s.hist), g = S.guessSets(ex, s.hist), { workouts, aside, draft } = s.data;
+  const used = [...workouts.flatMap(w => w.entries), ...aside, draft].some(e => e?.ex === id);
   const all = s.hist.list.flatMap(w => w.entries.filter(e => e.ex === id).map(e => ({ ...e, date: w.date, away: w.away }))).reverse();
   const number = (name, label, hint) => html`<label class="field inline">${label} <input type="text" inputmode="decimal" autocomplete="off" id="ex-${name}" data-ex="${name}" placeholder="${hint}" value="${ex[name] === undefined ? '' : num(ex[name])}"></label>`;
   return html`${back('exercises', 'Exercises')}
@@ -336,7 +352,8 @@ function exercise(s, id) {
       <label class="field">Compare only from <input type="date" data-ex="since" id="ex-since" max="${s.today}" value="${ex.since}"></label>
       <label class="field">Same as another <select id="same"><option value="">Choose</option>${s.data.exercises.filter(x => x !== ex).sort((a, b) => a.name.localeCompare(b.name)).map(x => html`<option value="${x.id}">${x.name}</option>`)}</select></label>
       <button type="button" data-do="same">Move all workouts there</button>
-    </details>`;
+    </details>
+    ${!used && html`<button type="button" class="danger" data-do="delete-exercise" id="delete">Delete exercise</button>`}`;
 }
 
 // One line: the best set of each day, compared with the best day ever. The list of workouts below it holds the numbers.
@@ -380,9 +397,9 @@ function backup(s) {
 
 // --- Dialog for a new exercise ---
 
-export const exerciseForm = (name, guess) => html`<label class="field">Name <input type="text" name="name" required autocomplete="off" value="${name}"></label>
-  <label class="field">Body part <select name="group">${Object.entries(PARTS).map(([v, t]) => html`<option value="${v}" ${v === guess.group && 'selected'}>${t}</option>`)}</select></label>
-  <label class="field">The kg mean <select name="load">${Object.entries(LOADS).map(([v, t]) => html`<option value="${v}" ${v === guess.load && 'selected'}>${t}</option>`)}</select></label>
-  <label class="check"><input type="checkbox" name="oneSided" ${guess.oneSided && 'checked'}> One arm or leg at a time</label>`;
+export const exerciseForm = name => html`<label class="field">Name <input type="text" name="name" autocomplete="off" value="${name}"></label>
+  <label class="field">Body part <select name="group" required><option value="">Choose</option>${Object.entries(PARTS).map(([v, t]) => html`<option value="${v}">${t}</option>`)}</select></label>
+  <label class="field">The kg mean <select name="load">${Object.entries(LOADS).map(([v, t]) => html`<option value="${v}">${t}</option>`)}</select></label>
+  <label class="check"><input type="checkbox" name="oneSided"> One arm or leg at a time</label>`;
 
 export const screens = { log, doing, history, exercises, backup };
